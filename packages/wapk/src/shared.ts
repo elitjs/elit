@@ -203,13 +203,22 @@ export function normalizeNonEmptyString(value: unknown): string | undefined {
     return normalized.length > 0 ? normalized : undefined;
 }
 
+/** Trim leading/trailing dashes without a regex: linear time on uncontrolled input. */
+const trimDashes = (value: string): string => {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value.charCodeAt(start) === 45) start += 1;
+    while (end > start && value.charCodeAt(end - 1) === 45) end -= 1;
+    return value.slice(start, end);
+};
+
 export function normalizeGeneratedIdentifier(value: string): string | undefined {
-    const normalized = value
+    const collapsed = value
         .normalize('NFKD')
         .replace(/[\u0300-\u036f]/g, '')
         .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '');
+        .replace(/[^a-z0-9]+/g, '-');
+    const normalized = trimDashes(collapsed);
 
     return normalized.length > 0 ? normalized : undefined;
 }
