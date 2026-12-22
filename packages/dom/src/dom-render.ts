@@ -28,19 +28,64 @@ const snapshotPropValue = (v: unknown): unknown => {
     return v;
 };
 
+// Snapshot taken after applying props, used by `updateElementProps` to diff the next
+// render without touching the DOM. Storage rules per key kind:
+// - `style` / `dangerouslySetInnerHTML`: shallow clone (callers mutate these in place)
+// - `class`/`className` and generic attributes: the coerced string that was applied, so
+//   the diff can compare with `===`
+// - event handlers / booleans / everything else: the raw reference
 export const snapshotProps = (props: Props): Props => {
     const out: Props = {};
     for (const key of Object.keys(props)) {
         if (key === 'ref') continue;
         const value = props[key];
         if (isState(value)) continue;
-        out[key] = snapshotPropValue(value);
+        const c = key.charCodeAt(0);
+        if (key === 'style' || (c === 100 && key.length > 20)) {
+            out[key] = snapshotPropValue(value);
+        } else if (c === 99 && (key.length < 6 || key[5] === 'N')) {
+            out[key] = Array.isArray(value) ? value.join(' ') : String(value ?? '');
+        } else if (value == null || value === false) {
+            out[key] = value;
+        } else if (c !== 111 && !(key === 'checked' || key === 'value')) {
+            // generic attribute: mirror the string that setAttribute would apply
+            out[key] = value === true ? '' : String(value);
+        } else {
+            out[key] = value;
+        }
     }
     return out;
 };
 
 function markElitVersion(el: HTMLElement): void {
     el.setAttribute('elit-version', ELIT_VERSION);
+}
+
+// Ref callbacks used to be delivered through one `setTimeout` per element, which made
+// bulk renders (e.g. building a 1,000-row table) schedule 1,000 macrotasks. Queue them
+// and flush once in a microtask: still fires after the current render pass completes,
+// before any rAF-scheduled reactive update runs.
+const refQueue: Array<() => void> = [];
+let refFlushScheduled = false;
+
+function flushRefQueue(): void {
+    refFlushScheduled = false;
+    const queue = refQueue.splice(0, refQueue.length);
+    for (const deliver of queue) deliver();
+}
+
+function queueRef(value: Props['ref'], el: HTMLElement | SVGElement): void {
+    refQueue.push(() => {
+        if (typeof value === 'function') {
+            value(el as HTMLElement);
+        } else if (value) {
+            (value as { current?: HTMLElement }).current = el as HTMLElement;
+        }
+    });
+    if (!refFlushScheduled) {
+        refFlushScheduled = true;
+        queueMicrotask(flushRefQueue);
+    }
 }
 
 function isSvgElement(tagName: string, parent: HTMLElement | SVGElement | DocumentFragment): boolean {
@@ -79,13 +124,7 @@ function applyProp(el: HTMLElement | SVGElement, key: string, value: any, textar
         (el as HTMLElement).innerHTML = (value as { __html: string }).__html;
     }
     else if (c === 114 && key === 'ref') {
-        setTimeout(() => {
-            if (typeof value === 'function') {
-                value(el as HTMLElement);
-            } else {
-                (value as { current?: HTMLElement }).current = el as HTMLElement;
-            }
-        }, 0);
+        queueRef(value as Props['ref'], el);
     }
     else if (textareaValue !== undefined && key === 'value') {
         return;
