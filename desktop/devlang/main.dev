@@ -1,0 +1,1010 @@
+// elit-desktop-native (DevLang) — immediate-mode renderer for the Elit native
+// desktop payload JSON, replacing the egui/eframe Rust host.
+//
+//   d desktop/devlang/main.dev desktop/devlang/sample-payload.json
+//   d desktop/devlang/main.dev --selftest
+//
+// Payload contract (desktop/native_renderer.rs): { window, resourceBaseDir?,
+// interactionOutput?: { file?, stdout?, emitReady? }, tree: { platform, roots,
+// stateDescriptors } }. Nodes: { kind: "text", value, stateId? } | { kind:
+// "element", component, sourceTag, props (style + native* props), events,
+// children }. Interactions are appended as JSON lines
+// {"action","route","payload"} to interactionOutput.file and/or stdout with
+// the `ELIT_NATIVE_INTERACTION ` prefix, mirroring the Rust host.
+//
+// Phase 3 subset: vertical/horizontal containers, text, buttons, state-bound
+// text inputs, built-in desktop:* actions and route navigation history.
+// Vector drawing, embedded surfaces (webview/video), pickers and full CSS
+// layout remain on the Rust host (see README.md).
+
+use "std/json"
+use "std/fs"
+use "std/strings"
+use "std/cli"
+use "std/math"
+
+extern fn win_create(title: str, w: i32, h: i32): i32
+extern fn win_destroy(): void
+extern fn win_should_close(): i32
+extern fn win_width(): i32
+extern fn win_height(): i32
+extern fn win_mouse_x(): i32
+extern fn win_mouse_y(): i32
+extern fn win_mouse_down(): i32
+extern fn win_key_pressed(vk: i32): i32
+extern fn win_pump(): void
+extern fn win_frame_enter(): i32
+extern fn win_begin_frame(): void
+extern fn win_end_frame(): void
+extern fn win_fill_rect(x: i32, y: i32, w: i32, h: i32, rgb: i32): void
+extern fn win_rect_outline(x: i32, y: i32, w: i32, h: i32, rgb: i32): void
+extern fn win_text_sized(x: i32, y: i32, text: str, rgb: i32, size: i32): void
+extern fn win_text_width(text: str, size: i32): i32
+extern fn win_set_cursor(kind: i32): void
+extern fn win_set_title(title: str): void
+extern fn win_edit_begin(text: str): void
+extern fn win_edit_end(): void
+extern fn win_edit_text(): str
+extern fn win_edit_enter(): i32
+
+struct DispatchOut { env json.Value; quit bool }
+struct WalkOut { env json.Value; regions json.Value; main f64; cross f64 }
+
+// ---------- color accessors (file-level vars cannot be captured by fns) ----------
+
+fn color_text(): i32 { return 0xe8eaf2 }
+fn color_outline(): i32 { return 0x3a4356 }
+fn color_accent(): i32 { return 0x2f6feb }
+fn color_accent_hover(): i32 { return 0x3a76d8 }
+fn color_accent_pressed(): i32 { return 0x2a5fc4 }
+fn color_button_idle(): i32 { return 0x274069 }
+
+// ---------- missing-key-safe JSON helpers ----------
+
+fn member_str(obj: json.Value, key: str, fallback: str): str {
+    if json.has(obj, key) {
+        let value = json.get(obj, key)
+        if json.kind(value) == "string" {
+            return json.string(value)
+        }
+    }
+    return fallback
+}
+
+fn member_num(obj: json.Value, key: str, fallback: f64): f64 {
+    if json.has(obj, key) {
+        let value = json.get(obj, key)
+        if json.kind(value) == "number" {
+            return json.float(value)
+        }
+    }
+    return fallback
+}
+
+fn member_bool(obj: json.Value, key: str, fallback: bool): bool {
+    if json.has(obj, key) {
+        let value = json.get(obj, key)
+        if json.kind(value) == "bool" {
+            return json.bool(value)
+        }
+    }
+    return fallback
+}
+
+fn member_obj(obj: json.Value, key: str): json.Value {
+    if json.has(obj, key) {
+        let value = json.get(obj, key)
+        if json.kind(value) == "object" {
+            return value
+        }
+    }
+    return json.object()
+}
+
+fn format_number(value: f64): str {
+    if value == math.floor(value) && math.abs(value) < 1e15 {
+        return "${value as i64}"
+    }
+    return "${value}"
+}
+
+fn is_external_destination(route: str): bool {
+    return strings.startsWith(route, "http://") || strings.startsWith(route, "https://")
+}
+
+fn choose(cond: bool, a: f64, b: f64): f64 {
+    if cond {
+        return a
+    }
+    return b
+}
+
+fn pick_str(cond: bool, a: str, b: str): str {
+    if cond {
+        return a
+    }
+    return b
+}
+
+fn button_chrome(styleBg: str, pressed: bool, hovered: bool): i32 {
+    if styleBg != "" {
+        return parse_color(styleBg, color_button_idle())
+    }
+    if pressed && hovered {
+        return color_accent_pressed()
+    }
+    if hovered {
+        return color_accent_hover()
+    }
+    return color_accent()
+}
+
+fn pick(fixed: f64, fallback: f64): f64 {
+    if fixed >= 0 {
+        return fixed
+    }
+    return fallback
+}
+
+// ---------- CSS value parsing (subset of parse_css_color/parse_css_number) ----------
+
+fn hex_digit(value: u8): i64 {
+    if value >= 48 && value <= 57 { return value as i64 - 48 }
+    if value >= 97 && value <= 102 { return value as i64 - 87 }
+    if value >= 65 && value <= 70 { return value as i64 - 55 }
+    return -1
+}
+
+/** Expand a hex nibble pair: 3-digit colors scale each nibble by 17. */
+fn color_channel(first: i64, second: i64, triple: bool): i64 {
+    if triple {
+        return first * 17
+    }
+    return first * 16 + second
+}
+
+/** "#RGB"/"#RRGGBB" (extra alpha digits ignored) → 0xRRGGBB for the shim. */
+fn parse_color(text: str, fallback: i32): i32 {
+    if !strings.startsWith(text, "#") {
+        return fallback
+    }
+    let hex = strings.substring(text, 1, strings.len(text) as i64)
+    let size = strings.len(hex) as i64 as i64
+    if size < 3 {
+        return fallback
+    }
+    let r = hex_digit(hex[0])
+    let g = hex_digit(hex[1])
+    let b = hex_digit(hex[2])
+    if r < 0 || g < 0 || b < 0 {
+        return fallback
+    }
+    let red: i64 = color_channel(r, hex_digit(hex[1]), size == 3)
+    let green: i64 = color_channel(g, hex_digit(hex[3]), size == 3)
+    let blue: i64 = color_channel(b, hex_digit(hex[5]), size == 3)
+    if red < 0 || green < 0 || blue < 0 {
+        return fallback
+    }
+    return (red as i32) * 65536 + (green as i32) * 256 + blue as i32
+}
+
+/** Leading number of a CSS value such as "12px" (multi-value edges: first number). */
+fn css_px(text: str, fallback: f64): f64 {
+    let index: i64 = 0
+    let size = strings.len(text) as i64
+    let started = false
+    let whole: f64 = 0.0
+    let fraction: f64 = 0.0
+    let divisor: f64 = 1.0
+    let inFraction = false
+    while index < size {
+        let byte = text[index as i32]
+        if byte >= 48 && byte <= 57 {
+            let digit = byte as f64 - 48.0
+            if inFraction {
+                divisor = divisor * 10.0
+                fraction = fraction + digit / divisor
+            } else {
+                whole = whole * 10.0 + digit
+            }
+            started = true
+        } else if byte == 46 && !inFraction && started {
+            inFraction = true
+        } else if started {
+            break
+        } else if byte != 32 {
+            break
+        }
+        index += 1
+    }
+    if !started {
+        return fallback
+    }
+    return whole + fraction
+}
+
+// ---------- node helpers ----------
+
+fn node_kind(node: json.Value): str {
+    return member_str(node, "kind", "")
+}
+
+fn node_children(node: json.Value): json.Value {
+    if node_kind(node) == "element" && json.has(node, "children") {
+        return json.get(node, "children")
+    }
+    return json.array()
+}
+
+fn node_props(node: json.Value): json.Value {
+    if node_kind(node) == "element" && json.has(node, "props") {
+        let props = json.get(node, "props")
+        if json.kind(props) == "object" {
+            return props
+        }
+    }
+    return json.object()
+}
+
+fn style_of(node: json.Value): json.Value {
+    let props = node_props(node)
+    if json.has(props, "style") {
+        let style = json.get(props, "style")
+        if json.kind(style) == "object" {
+            return style
+        }
+    }
+    return json.object()
+}
+
+fn source_tag(node: json.Value): str {
+    return member_str(node, "sourceTag", "")
+}
+
+fn node_component(node: json.Value): str {
+    return member_str(node, "component", "")
+}
+
+fn is_button(node: json.Value): bool {
+    return source_tag(node) == "button" || node_component(node) == "Button"
+}
+
+fn is_input(node: json.Value): bool {
+    return source_tag(node) == "input" || node_component(node) == "Input"
+}
+
+fn binding_id_of(node: json.Value): str {
+    let props = node_props(node)
+    if json.has(props, "nativeBinding") {
+        let binding = json.get(props, "nativeBinding")
+        if json.kind(binding) == "object" && json.has(binding, "id") {
+            return json.string(json.get(binding, "id"))
+        }
+    }
+    return ""
+}
+
+fn state_text(env: json.Value, stateId: str, fallback: str): str {
+    if stateId != "" {
+        let state = json.get(env, "state")
+        if json.has(state, stateId) {
+            return json.string(json.get(state, stateId))
+        }
+    }
+    return fallback
+}
+
+fn first_text_of(node: json.Value): str {
+    if node_kind(node) == "text" {
+        return member_str(node, "value", "")
+    }
+    let children = node_children(node)
+    let count = json.len(children) as i64
+    let i: i64 = 0
+    while i < count {
+        let child = json.at(children, i)
+        if node_kind(child) == "text" {
+            return member_str(child, "value", "")
+        }
+        i += 1
+    }
+    return ""
+}
+
+// ---------- interactions ----------
+
+
+/**
+ * Built-in desktop:* actions (quit/ping/back/forward/clear-route/navigate),
+ * internal-route navigation history, and interaction output (JSON lines to
+ * interactionOutput.file and/or stdout).
+ */
+fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
+    unsafe {
+    let hasAction = json.has(interaction, "action") && !json.is_null(json.get(interaction, "action"))
+    let action = ""
+    if hasAction {
+        action = json.string(json.get(interaction, "action"))
+    }
+    let hasRoute = json.has(interaction, "route") && !json.is_null(json.get(interaction, "route"))
+    let route = ""
+    if hasRoute {
+        route = json.string(json.get(interaction, "route"))
+    }
+
+    let line = json.stringify(interaction)
+    let updated = json.set(env, "lastLine", line)
+
+    if member_bool(updated, "interactionStdout", false) {
+        print("ELIT_NATIVE_INTERACTION ${line}")
+    }
+    let file = member_str(updated, "interactionFile", "")
+    if file != "" {
+        let ok = fs.appendFileSync(file, line + "\n")
+        if !ok {
+            print("failed to write desktop native interaction output: ${file}")
+        }
+    }
+
+    if action == "desktop:quit" {
+        return DispatchOut(updated, true)
+    }
+    if action == "desktop:ping" {
+        win_set_title(member_str(updated, "baseTitle", "Elit") + " - IPC OK")
+        return DispatchOut(updated, false)
+    }
+    if action == "desktop:back" {
+        let index = member_num(updated, "historyIndex", -1.0)
+        if index > 0 {
+            return DispatchOut(json.set(updated, "historyIndex", index - 1.0), false)
+        }
+        return DispatchOut(updated, false)
+    }
+    if action == "desktop:forward" {
+        let index = member_num(updated, "historyIndex", -1.0)
+        let count = json.len(json.get(updated, "history")) as f64
+        if index >= 0 && index + 1 < count {
+            return DispatchOut(json.set(updated, "historyIndex", index + 1.0), false)
+        }
+        return DispatchOut(updated, false)
+    }
+    if action == "desktop:clear-route" {
+        let next = json.set(json.set(updated, "historyIndex", -1.0), "history", json.array())
+        return DispatchOut(next, false)
+    }
+
+    if route != "" && !is_external_destination(route) {
+        return DispatchOut(nav_to(updated, route), false)
+    }
+    if action == "desktop:navigate" && json.has(interaction, "payload") {
+        let payload = json.get(interaction, "payload")
+        if json.kind(payload) == "object" && json.has(payload, "route") {
+            let payloadRoute = json.string(json.get(payload, "route"))
+            if payloadRoute != "" && !is_external_destination(payloadRoute) {
+                return DispatchOut(nav_to(updated, payloadRoute), false)
+            }
+        }
+    }
+    if route != "" {
+        print("[desktop] external route skipped in DevLang renderer: ${route}")
+    }
+    return DispatchOut(updated, false)
+}
+    }
+
+fn nav_to(env: json.Value, route: str): json.Value {
+    unsafe {
+    if route == "" {
+        return env
+    }
+    let history = json.get(env, "history")
+    let index = member_num(env, "historyIndex", -1.0)
+    let kept = json.array()
+    if index >= 0 {
+        let keepCount = index as i64 + 1
+        let size = json.len(history) as i64
+        let i: i64 = 0
+        while i < size && i < keepCount {
+            kept = json.push(kept, json.at(history, i))
+            i += 1
+        }
+    }
+    let appended = json.push(kept, route)
+    let withHistory = json.set(env, "history", appended)
+    let withIndex = json.set(withHistory, "historyIndex", json.len(appended) as f64 - 1.0)
+    let baseTitle = member_str(withIndex, "baseTitle", "Elit")
+    win_set_title(baseTitle + " — " + route)
+    return withIndex
+}
+    }
+
+/**
+ * Assemble {action, route, payload} from the element's nativeAction /
+ * nativeRoute / nativePayload props. `payload` carries the control event
+ * ({event, sourceTag, inputType?, value?}).
+ */
+fn build_interaction(node: json.Value, payload: json.Value): json.Value {
+    let props = node_props(node)
+    let step1 = json.set(json.object(), "action", json.null_value())
+    if json.has(props, "nativeAction") {
+        step1 = json.set(step1, "action", json.get(props, "nativeAction"))
+    }
+    let step2 = json.set(step1, "route", json.null_value())
+    if json.has(props, "nativeRoute") {
+        step2 = json.set(step2, "route", json.get(props, "nativeRoute"))
+    }
+    if json.has(props, "nativePayload") {
+        let raw = json.string(json.get(props, "nativePayload"))
+        if json.valid(raw) {
+            return json.set(step2, "payload", json.parse(raw))
+        }
+    }
+    return json.set(step2, "payload", payload)
+}
+
+fn dispatch_press(env: json.Value, node: json.Value): DispatchOut {
+    let payload = json.object()
+    let withEvent = json.set(payload, "event", "press")
+    let withTag = json.set(withEvent, "sourceTag", source_tag(node))
+    return dispatch(env, build_interaction(node, withTag))
+}
+
+fn dispatch_change(env: json.Value, node: json.Value, value: str): DispatchOut {
+    let inputType = member_str(node_props(node), "type", "text")
+    let payload = json.object()
+    let withEvent = json.set(payload, "event", "change")
+    let withTag = json.set(withEvent, "sourceTag", source_tag(node))
+    let withType = json.set(withTag, "inputType", inputType)
+    let withValue = json.set(withType, "value", value)
+    return dispatch(env, build_interaction(node, withValue))
+}
+
+
+/**
+ * Height (column context) or width (row context) the node occupies.
+ * Subset of the Rust layout: fixed width/height, padding (first value),
+ * gap, flexDirection.
+ */
+fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool): f64 {
+    unsafe {
+    let style = style_of(node)
+    let padding = css_px(member_str(style, "padding", ""), 0.0)
+
+    if node_kind(node) == "text" {
+        let stateId = member_str(node, "stateId", "")
+        let text = state_text(env, stateId, member_str(node, "value", ""))
+        let fontSize = css_px(member_str(style, "fontSize", ""), 16.0)
+        if horizontal {
+            return win_text_width(text, fontSize as i32) as f64
+        }
+        return fontSize + 10.0
+    }
+
+    if horizontal {
+        let fixedWidth = css_px(member_str(style, "width", ""), -1.0)
+        if fixedWidth >= 0 {
+            return fixedWidth
+        }
+    } else {
+        let fixedHeight = css_px(member_str(style, "height", ""), -1.0)
+        if fixedHeight >= 0 {
+            return fixedHeight
+        }
+    }
+
+    let horizontalChildren = strings.startsWith(member_str(style, "flexDirection", "column"), "row")
+    let gap = css_px(member_str(style, "gap", ""), 0.0)
+    let children = node_children(node)
+    let count = json.len(children) as i64
+
+    let total: f64 = 0.0
+    let largest: f64 = 0.0
+    let i: i64 = 0
+    while i < count {
+        let childSize = measure_node(env, json.at(children, i), availW - padding * 2.0, horizontalChildren)
+        total += childSize
+        if childSize > largest {
+            largest = childSize
+        }
+        i += 1
+    }
+    if count > 1 {
+        total += gap * (count - 1) as f64
+    }
+
+    let content = choose(horizontalChildren, largest, total)
+    let minSize = choose(is_button(node) || is_input(node), 36.0, 0.0)
+    let result = content + padding * 2.0
+    if result < minSize {
+        return minSize
+    }
+    return result
+}
+    }
+
+/**
+ * Draw one node (and its subtree) at x/y inside availW. `horizontal` is the
+ * PARENT's layout direction. Collects hit regions when measureOnly is false.
+ */
+fn walk(
+    env: json.Value,
+    node: json.Value,
+    x: f64,
+    y: f64,
+    availW: f64,
+    horizontal: bool,
+    regions: json.Value,
+    measureOnly: bool,
+    frames: i64,
+): WalkOut {
+    unsafe {
+    let style = style_of(node)
+    let padding = css_px(member_str(style, "padding", ""), 0.0)
+
+    if node_kind(node) == "text" {
+        let stateId = member_str(node, "stateId", "")
+        let text = state_text(env, stateId, member_str(node, "value", ""))
+        let fontSize = css_px(member_str(style, "fontSize", ""), 16.0)
+        let color = parse_color(member_str(style, "color", ""), color_text())
+        let width = win_text_width(text, fontSize as i32) as f64
+        let height = fontSize + 10.0
+        if !measureOnly {
+            win_text_sized(x as i32, (y + 5.0) as i32, text, color, fontSize as i32)
+        }
+        if horizontal {
+            return WalkOut(env, regions, width, height)
+        }
+        return WalkOut(env, regions, height, width)
+    }
+
+    let input = is_input(node)
+    let pressable = is_button(node)
+    let horizontalChildren = strings.startsWith(member_str(style, "flexDirection", "column"), "row")
+    let gap = css_px(member_str(style, "gap", ""), 0.0)
+
+    let innerW = availW - padding * 2.0
+    let children = node_children(node)
+    let count = json.len(children) as i64
+
+    // Measure children first so auto sizes are exact.
+    let sizes = json.array()
+    let contentMain: f64 = 0.0
+    let contentCross: f64 = 0.0
+    let ci: i64 = 0
+    while ci < count {
+        let child = json.at(children, ci)
+        let childSize = measure_node(env, child, innerW, horizontalChildren)
+        sizes = json.push(sizes, childSize)
+        contentMain += childSize
+        if childSize > contentCross {
+            contentCross = childSize
+        }
+        ci += 1
+    }
+    if count > 1 {
+        contentMain += gap * (count - 1) as f64
+    }
+
+    let fixedW = css_px(member_str(style, "width", ""), -1.0)
+    let fixedH = css_px(member_str(style, "height", ""), -1.0)
+    let minH = choose(input || pressable, 36.0, 0.0)
+    let content = contentMain + padding * 2.0
+    let boxW: f64 = pick(fixedW, choose(horizontalChildren, contentMain + padding * 2.0, availW))
+    let boxH: f64 = pick(fixedH, choose(content < minH, minH, content))
+
+    if !measureOnly && json.has(style, "backgroundColor") {
+        let bgText = json.string(json.get(style, "backgroundColor"))
+        let bg = parse_color(bgText, -1)
+        if bg >= 0 {
+            win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, bg)
+        }
+    }
+    if !measureOnly && input {
+        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
+    }
+
+    let childEnv = env
+    let childRegions = regions
+    let offset: f64 = 0.0
+    let ci2: i64 = 0
+    while ci2 < count {
+        let child = json.at(children, ci2)
+        let childSize = json.float(json.at(sizes, ci2))
+        let cx = choose(horizontalChildren, x + padding + offset, x + padding)
+        let cy = choose(horizontalChildren, y + padding, y + padding + offset)
+        let childAvailW = choose(horizontalChildren, childSize, innerW)
+        let out = walk(childEnv, child, cx, cy, childAvailW, horizontalChildren, childRegions, measureOnly, frames)
+        childEnv = out.env
+        childRegions = out.regions
+        offset += childSize + gap
+        ci2 += 1
+    }
+
+    let hoverX = win_mouse_x() as f64
+    let hoverY = win_mouse_y() as f64
+    let hovered = hoverX >= x && hoverX <= x + boxW && hoverY >= y && hoverY <= y + boxH
+    let pressed = win_mouse_down() == 1
+
+    if !measureOnly && pressable {
+        // Default button chrome (hover/pressed feedback), or user background.
+        let styleBg = member_str(style, "backgroundColor", "")
+        let chrome = button_chrome(styleBg, pressed, hovered)
+        win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, chrome)
+        let label = first_text_of(node)
+        let labelSize: i32 = 15
+        let labelW = win_text_width(label, labelSize) as f64
+        let labelX = x + (boxW - labelW) / 2.0
+        let labelY = y + (boxH - 15.0) / 2.0
+        win_text_sized(labelX as i32, labelY as i32, label, 0xffffff, labelSize)
+    }
+
+    if !measureOnly && input {
+        let bindingId = binding_id_of(node)
+        let focused = bindingId != "" && member_str(childEnv, "focusedTag", "") == bindingId
+        let value = state_text(childEnv, bindingId, "")
+        win_text_sized((x + padding + 8.0) as i32, (y + 8.0) as i32, value, color_text(), 15)
+        if focused && frames % 60 < 30 {
+            let caretX = x + padding + 8.0 + win_text_width(value, 15) as f64 + 2.0
+            win_fill_rect(caretX as i32, (y + 8.0) as i32, 2, boxH as i32 - 16, 0xf2f4ff)
+        }
+        if focused && bindingId != "" {
+            let live = win_edit_text()
+            let current = state_text(childEnv, bindingId, "")
+            if live != current {
+                let state = json.get(childEnv, "state")
+                childEnv = json.set(childEnv, "state", json.set(state, bindingId, live))
+            }
+        }
+    }
+
+    let outRegions = childRegions
+    if !measureOnly && (input || pressable) {
+        let region = json.object()
+        let withBox = json.set(json.set(json.set(json.set(region,
+            "x", x), "y", y), "w", boxW), "h", boxH)
+        let withNode = json.set(withBox, "node", node)
+        let withInput = json.set(withNode, "input", input)
+        outRegions = json.push(outRegions, withInput)
+    }
+
+    let mainSize = choose(horizontal, boxW, boxH)
+    let crossSize = choose(horizontal, boxH, boxW)
+    return WalkOut(childEnv, outRegions, mainSize, crossSize)
+}
+    }
+
+// ---------- focus + event handling ----------
+
+
+fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): DispatchOut {
+    unsafe {
+    let count = json.len(regions) as i64
+    let i: i64 = count - 1
+    while i >= 0 {
+        let region = json.at(regions, i)
+        let rx = member_num(region, "x", 0.0)
+        let ry = member_num(region, "y", 0.0)
+        let rw = member_num(region, "w", 0.0)
+        let rh = member_num(region, "h", 0.0)
+        if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
+            let node = json.get(region, "node")
+            if member_bool(region, "input", false) {
+                let bindingId = binding_id_of(node)
+                if bindingId != "" {
+                    let next = json.set(env, "focusedTag", bindingId)
+                    let withNode = json.set(next, "focusedNode", node)
+                    win_edit_begin(state_text(withNode, bindingId, ""))
+                    return DispatchOut(withNode, false)
+                }
+                return DispatchOut(env, false)
+            }
+            let cleared = json.set(json.set(env, "focusedTag", ""), "focusedNode", json.null_value())
+            win_edit_end()
+            return dispatch_press(cleared, node)
+        }
+        i -= 1
+    }
+    let cleared = json.set(json.set(env, "focusedTag", ""), "focusedNode", json.null_value())
+    win_edit_end()
+    return DispatchOut(cleared, false)
+}
+    }
+
+fn handle_editing(env: json.Value): DispatchOut {
+    unsafe {
+    let focusedTag = member_str(env, "focusedTag", "")
+    if focusedTag == "" {
+        return DispatchOut(env, false)
+    }
+    if win_edit_enter() == 1 {
+        let node = json.get(env, "focusedNode")
+        if json.is_null(node) {
+            return DispatchOut(env, false)
+        }
+        return dispatch_change(env, node, win_edit_text())
+    }
+    return DispatchOut(env, false)
+}
+    }
+
+// ---------- payload ----------
+
+fn window_member(payload: json.Value, key: str): json.Value {
+    let window = member_obj(payload, "window")
+    if json.has(window, key) {
+        return json.get(window, key)
+    }
+    return json.null_value()
+}
+
+fn window_str(payload: json.Value, key: str, fallback: str): str {
+    let value = window_member(payload, key)
+    if json.kind(value) == "string" {
+        return json.string(value)
+    }
+    return fallback
+}
+
+fn window_num(payload: json.Value, key: str, fallback: f64): f64 {
+    let value = window_member(payload, key)
+    if json.kind(value) == "number" {
+        return json.float(value)
+    }
+    return fallback
+}
+
+fn window_bool(payload: json.Value, key: str, fallback: bool): bool {
+    let value = window_member(payload, key)
+    if json.kind(value) == "bool" {
+        return json.bool(value)
+    }
+    return fallback
+}
+
+fn join_string_array(values: json.Value): str {
+    let out = ""
+    let count = json.len(values) as i64
+    let i: i64 = 0
+    while i < count {
+        let item = json.at(values, i)
+        if json.kind(item) == "string" {
+            if out != "" {
+                out += ", "
+            }
+            out += json.string(item)
+        }
+        i += 1
+    }
+    return out
+}
+
+/** stateDescriptors → display-string state map. */
+fn init_state(payload: json.Value): json.Value {
+    let state = json.object()
+    if !json.has(payload, "tree") {
+        return state
+    }
+    let tree = member_obj(payload, "tree")
+    if !json.has(tree, "stateDescriptors") {
+        return state
+    }
+    let descriptors = json.get(tree, "stateDescriptors")
+    let count = json.len(descriptors) as i64
+    let i: i64 = 0
+    while i < count {
+        let descriptor = json.at(descriptors, i)
+        if json.has(descriptor, "id") {
+            let id = json.string(json.get(descriptor, "id"))
+            let valueType = member_str(descriptor, "type", "string")
+            let initial = json.null_value()
+            if json.has(descriptor, "initialValue") {
+                initial = json.get(descriptor, "initialValue")
+            }
+            let kind = json.kind(initial)
+            let display = ""
+            if valueType == "number" && kind == "number" {
+                display = format_number(json.float(initial))
+            } else if valueType == "boolean" && kind == "bool" {
+                display = pick_str(json.bool(initial), "true", "false")
+            } else if valueType == "string-array" && kind == "array" {
+                display = join_string_array(initial)
+            } else if kind == "string" {
+                display = json.string(initial)
+            }
+            state = json.set(state, id, display)
+        }
+        i += 1
+    }
+    return state
+}
+
+fn init_env(payload: json.Value, interactionFile: str, interactionStdout: bool): json.Value {
+    let env = json.object()
+    let withBase = json.set(env, "baseTitle", window_str(payload, "title", "Elit"))
+    let withFile = json.set(withBase, "interactionFile", interactionFile)
+    let withStdout = json.set(withFile, "interactionStdout", interactionStdout)
+    let withState = json.set(withStdout, "state", init_state(payload))
+    let withHistory = json.set(withState, "history", json.array())
+    let withIndex = json.set(withHistory, "historyIndex", -1.0)
+    let withFocus = json.set(withIndex, "focusedTag", "")
+    let withFocusedNode = json.set(withFocus, "focusedNode", json.null_value())
+    return json.set(withFocusedNode, "lastLine", "")
+}
+
+// ---------- main loop ----------
+
+fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
+    unsafe {
+    let title = window_str(payload, "title", "Elit")
+    let width = window_num(payload, "width", 900.0)
+    let height = window_num(payload, "height", 600.0)
+
+    if win_create(title, width as i32, height as i32) == 0 {
+        print("failed to create window")
+        return 1
+    }
+
+    let tree = member_obj(payload, "tree")
+    let roots = json.array()
+    if json.has(tree, "roots") {
+        roots = json.get(tree, "roots")
+    }
+    let rootCount = json.len(roots) as i64
+
+    let frames: i64 = 0
+    let regions = json.array()
+    let prevMouseDown = false
+    let quit = false
+    let clicked = false
+    let mutableEnv = env
+
+    while win_should_close() == 0 {
+        win_pump()
+        win_begin_frame()
+
+        let mx = win_mouse_x() as f64
+        let my = win_mouse_y() as f64
+        let down = win_mouse_down() == 1
+
+        if down && !prevMouseDown {
+            let out = handle_press(mutableEnv, regions, mx, my)
+            mutableEnv = out.env
+            quit = out.quit
+        }
+        prevMouseDown = down
+
+        let editOut = handle_editing(mutableEnv)
+        mutableEnv = editOut.env
+        if editOut.quit {
+            quit = true
+        }
+
+        let offsetY: f64 = 0.0
+        let i: i64 = 0
+        while i < rootCount {
+            let root = json.at(roots, i)
+            let measured = measure_node(mutableEnv, root, win_width() as f64, false)
+            let out = walk(mutableEnv, root, 0.0, offsetY, win_width() as f64, false, regions, false, frames)
+            mutableEnv = out.env
+            regions = out.regions
+            offsetY += measured
+            i += 1
+        }
+
+        // Hover cursor over text inputs.
+        let hoverInput = false
+        let ri: i64 = json.len(regions) as i64 - 1
+        while ri >= 0 {
+            let region = json.at(regions, ri)
+            let rx = member_num(region, "x", 0.0)
+            let ry = member_num(region, "y", 0.0)
+            let rw = member_num(region, "w", 0.0)
+            let rh = member_num(region, "h", 0.0)
+            if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
+                hoverInput = member_bool(region, "input", false)
+                ri = 0
+            }
+            ri -= 1
+        }
+        if hoverInput {
+            win_set_cursor(1)
+        } else {
+            win_set_cursor(0)
+        }
+
+        win_end_frame()
+        frames += 1
+
+        // Selftest: synthetic press on the first pressable region at frame 30.
+        if selftest && frames == 30 && !clicked {
+            let count = json.len(regions) as i64
+            let si: i64 = 0
+            while si < count {
+                let region = json.at(regions, si)
+                if !member_bool(region, "input", false) {
+                    let node = json.get(region, "node")
+                    let out = dispatch_press(mutableEnv, node)
+                    mutableEnv = out.env
+                    clicked = true
+                    si = count
+                }
+                si += 1
+            }
+        }
+        if selftest && frames >= 90 {
+            quit = true
+        }
+        if quit {
+            win_destroy()
+            if selftest {
+                let line = member_str(mutableEnv, "lastLine", "")
+                if strings.contains(line, "press") {
+                    print("SELFTEST PASS: interaction emitted -> ${line}")
+                    return 0
+                }
+                print("SELFTEST FAIL: no press interaction recorded")
+                return 1
+            }
+            return 0
+        }
+    }
+
+    win_destroy()
+    return 0
+}
+    }
+
+fn fail_with(message: str): i32 {
+    print(message)
+    return 1
+}
+
+fn main(): i32 {
+    let args = cli.args()
+    let selftest = args.len() > 0 && args[0] == "--selftest"
+
+    let payloadPath = ""
+    for candidate in args {
+        if candidate != "--selftest" && payloadPath == "" {
+            payloadPath = candidate
+        }
+    }
+    if payloadPath == "" {
+        if selftest {
+            payloadPath = "desktop/devlang/sample-payload.json"
+            if !fs.existsSync(payloadPath) {
+                payloadPath = "sample-payload.json"
+            }
+        } else {
+            payloadPath = "elit-desktop-native.json"
+        }
+    }
+
+    if !fs.existsSync(payloadPath) {
+        return fail_with("Error: native desktop payload not found: ${payloadPath}")
+    }
+
+    let text = fs.readFileSync(payloadPath, "utf8")
+    let payload = json.parse(text)
+
+    if !json.has(payload, "window") || !json.has(payload, "tree") {
+        return fail_with("Error: payload requires window and tree sections")
+    }
+
+    let interactionFile = ""
+    let interactionStdout = false
+    if json.has(payload, "interactionOutput") {
+        let output = json.get(payload, "interactionOutput")
+        if json.kind(output) == "object" {
+            if json.has(output, "file") && !json.is_null(json.get(output, "file")) {
+                interactionFile = json.string(json.get(output, "file"))
+            }
+            interactionStdout = member_bool(output, "stdout", false)
+        }
+    }
+
+    let env = init_env(payload, interactionFile, interactionStdout)
+    return run_app(env, payload, selftest)
+}
+
+main()
