@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { loadConfig } from '@elitjs/config';
@@ -168,13 +168,12 @@ async function buildDesktopNativeBundle(options: DesktopBuildOptions): Promise<v
         const outDir = resolve(options.outDir);
         const binIsWindows = isWindowsTarget(triple);
         const outFile = join(outDir, `${preparedPayload.appName}${binIsWindows ? '.exe' : ''}`);
-        const runtimeBytes = readFileSync(binary);
-        const payloadBytes = readFileSync(preparedPayload.payloadPath);
-        const sizeBuffer = Buffer.allocUnsafe(8);
-        sizeBuffer.writeBigUInt64LE(BigInt(payloadBytes.length));
 
         mkdirSync(outDir, { recursive: true });
-        writeFileSync(outFile, Buffer.concat([runtimeBytes, payloadBytes, sizeBuffer, EMBED_NATIVE_MAGIC_V1]));
+        copyFileSync(binary, outFile);
+        // The DevLang renderer auto-detects `elit-desktop-native.json` beside
+        // the executable instead of the Rust trailer embedding.
+        copyFileSync(preparedPayload.payloadPath, join(outDir, 'elit-desktop-native.json'));
 
         if (!binIsWindows) {
             chmodSync(outFile, 0o755);

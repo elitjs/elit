@@ -2,7 +2,7 @@
 // desktop payload JSON, replacing the egui/eframe Rust host.
 //
 //   d desktop/devlang/main.dev desktop/devlang/sample-payload.json
-//   d desktop/devlang/main.dev --selftest
+//   d desktop/devlang/main.dev -- --selftest
 //
 // Payload contract (desktop/native_renderer.rs): { window, resourceBaseDir?,
 // interactionOutput?: { file?, stdout?, emitReady? }, tree: { platform, roots,
@@ -11,11 +11,6 @@
 // children }. Interactions are appended as JSON lines
 // {"action","route","payload"} to interactionOutput.file and/or stdout with
 // the `ELIT_NATIVE_INTERACTION ` prefix, mirroring the Rust host.
-//
-// Phase 3 subset: vertical/horizontal containers, text, buttons, state-bound
-// text inputs, built-in desktop:* actions and route navigation history.
-// Vector drawing, embedded surfaces (webview/video), pickers and full CSS
-// layout remain on the Rust host (see README.md).
 
 use "std/json"
 use "std/fs"
@@ -46,6 +41,9 @@ extern fn win_edit_begin(text: str): void
 extern fn win_edit_end(): void
 extern fn win_edit_text(): str
 extern fn win_edit_enter(): i32
+extern fn win_ellipse(x: i32, y: i32, w: i32, h: i32, fill: i32, stroke: i32, strokeWidth: i32): void
+extern fn win_round_rect(x: i32, y: i32, w: i32, h: i32, r: i32, fill: i32, stroke: i32, strokeWidth: i32): void
+extern fn win_line(x1: i32, y1: i32, x2: i32, y2: i32, rgb: i32, strokeWidth: i32): void
 
 struct DispatchOut { env json.Value; quit bool }
 struct WalkOut { env json.Value; regions json.Value; main f64; cross f64 }
@@ -53,7 +51,9 @@ struct WalkOut { env json.Value; regions json.Value; main f64; cross f64 }
 // ---------- color accessors (file-level vars cannot be captured by fns) ----------
 
 fn color_text(): i32 { return 0xe8eaf2 }
+fn color_dim(): i32 { return 0x9aa3b5 }
 fn color_outline(): i32 { return 0x3a4356 }
+fn color_surface(): i32 { return 0x161b26 }
 fn color_accent(): i32 { return 0x2f6feb }
 fn color_accent_hover(): i32 { return 0x3a76d8 }
 fn color_accent_pressed(): i32 { return 0x2a5fc4 }
@@ -101,15 +101,26 @@ fn member_obj(obj: json.Value, key: str): json.Value {
     return json.object()
 }
 
+fn member_json_or_null(obj: json.Value, key: str): json.Value {
+    if json.has(obj, key) {
+        return json.get(obj, key)
+    }
+    return json.null_value()
+}
+
+fn member_json_array(obj: json.Value, key: str): json.Value {
+    let value = member_json_or_null(obj, key)
+    if json.kind(value) == "array" {
+        return value
+    }
+    return json.array()
+}
+
 fn format_number(value: f64): str {
     if value == math.floor(value) && math.abs(value) < 1e15 {
         return "${value as i64}"
     }
     return "${value}"
-}
-
-fn is_external_destination(route: str): bool {
-    return strings.startsWith(route, "http://") || strings.startsWith(route, "https://")
 }
 
 fn choose(cond: bool, a: f64, b: f64): f64 {
@@ -119,24 +130,11 @@ fn choose(cond: bool, a: f64, b: f64): f64 {
     return b
 }
 
-fn pick_str(cond: bool, a: str, b: str): str {
+fn choose_str(cond: bool, a: str, b: str): str {
     if cond {
         return a
     }
     return b
-}
-
-fn button_chrome(styleBg: str, pressed: bool, hovered: bool): i32 {
-    if styleBg != "" {
-        return parse_color(styleBg, color_button_idle())
-    }
-    if pressed && hovered {
-        return color_accent_pressed()
-    }
-    if hovered {
-        return color_accent_hover()
-    }
-    return color_accent()
 }
 
 fn pick(fixed: f64, fallback: f64): f64 {
@@ -155,7 +153,6 @@ fn hex_digit(value: u8): i64 {
     return -1
 }
 
-/** Expand a hex nibble pair: 3-digit colors scale each nibble by 17. */
 fn color_channel(first: i64, second: i64, triple: bool): i64 {
     if triple {
         return first * 17
@@ -169,19 +166,20 @@ fn parse_color(text: str, fallback: i32): i32 {
         return fallback
     }
     let hex = strings.substring(text, 1, strings.len(text) as i64)
-    let size = strings.len(hex) as i64 as i64
+    let size = strings.len(hex) as i64
     if size < 3 {
         return fallback
     }
+    let triple = size == 3
     let r = hex_digit(hex[0])
     let g = hex_digit(hex[1])
     let b = hex_digit(hex[2])
     if r < 0 || g < 0 || b < 0 {
         return fallback
     }
-    let red: i64 = color_channel(r, hex_digit(hex[1]), size == 3)
-    let green: i64 = color_channel(g, hex_digit(hex[3]), size == 3)
-    let blue: i64 = color_channel(b, hex_digit(hex[5]), size == 3)
+    let red: i64 = color_channel(r, hex_digit(hex[1]), triple)
+    let green: i64 = color_channel(g, hex_digit(hex[3]), triple)
+    let blue: i64 = color_channel(b, hex_digit(hex[5]), triple)
     if red < 0 || green < 0 || blue < 0 {
         return fallback
     }
@@ -221,6 +219,52 @@ fn css_px(text: str, fallback: f64): f64 {
         return fallback
     }
     return whole + fraction
+}
+
+/** End offset (exclusive) of the leading number, for sequential scans. */
+fn css_px_span_end(text: str, fallback: i64): i64 {
+    let index: i64 = 0
+    let size = strings.len(text) as i64
+    let started = false
+    while index < size {
+        let byte = text[index as i32]
+        let isDigit = byte >= 48 && byte <= 57
+        let isDot = byte == 46 && started
+        if isDigit || isDot {
+            started = true
+            index += 1
+            continue
+        }
+        if started {
+            return index
+        }
+        if byte != 32 {
+            return index
+        }
+        index += 1
+    }
+    return size
+}
+
+/** "minX minY width height" → JSON array of four numbers (SVG viewBox order). */
+fn view_box_parts(text: str): json.Value {
+    let out = json.array()
+    let rest = text
+    let i: i64 = 0
+    while i < 4 {
+        let span = css_px_span_end(rest, -1)
+        if span <= 0 {
+            break
+        }
+        let value = css_px(strings.substring(rest, 0, span), 0.0)
+        out = json.push(out, value)
+        rest = strings.substring(rest, span, strings.len(rest) as i64)
+        i += 1
+    }
+    while json.len(out) as i64 < 4 {
+        out = json.push(out, 0.0)
+    }
+    return out
 }
 
 // ---------- node helpers ----------
@@ -270,7 +314,19 @@ fn is_button(node: json.Value): bool {
 }
 
 fn is_input(node: json.Value): bool {
-    return source_tag(node) == "input" || node_component(node) == "Input"
+    return source_tag(node) == "input" || node_component(node) == "TextInput" || node_component(node) == "Input"
+}
+
+fn is_toggle(node: json.Value): bool {
+    return node_component(node) == "Toggle"
+}
+
+fn is_slider(node: json.Value): bool {
+    return node_component(node) == "Slider"
+}
+
+fn is_picker(node: json.Value): bool {
+    return node_component(node) == "Picker"
 }
 
 fn binding_id_of(node: json.Value): str {
@@ -294,6 +350,13 @@ fn state_text(env: json.Value, stateId: str, fallback: str): str {
     return fallback
 }
 
+fn state_is_true(env: json.Value, stateId: str, fallback: bool): bool {
+    if stateId != "" {
+        return state_text(env, stateId, "") == "true"
+    }
+    return fallback
+}
+
 fn first_text_of(node: json.Value): str {
     if node_kind(node) == "text" {
         return member_str(node, "value", "")
@@ -313,11 +376,9 @@ fn first_text_of(node: json.Value): str {
 
 // ---------- interactions ----------
 
-
 /**
  * Built-in desktop:* actions (quit/ping/back/forward/clear-route/navigate),
- * internal-route navigation history, and interaction output (JSON lines to
- * interactionOutput.file and/or stdout).
+ * interaction output (JSON lines to interactionOutput.file and/or stdout).
  */
 fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
     unsafe {
@@ -356,20 +417,22 @@ fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
     if action == "desktop:back" {
         let index = member_num(updated, "historyIndex", -1.0)
         if index > 0 {
-            return DispatchOut(json.set(updated, "historyIndex", index - 1.0), false)
+            let next = json.set(updated, "historyIndex", index - 1.0)
+            return DispatchOut(apply_nav_title(next), false)
         }
-        return DispatchOut(updated, false)
+        return DispatchOut(apply_nav_title(updated), false)
     }
     if action == "desktop:forward" {
         let index = member_num(updated, "historyIndex", -1.0)
         let count = json.len(json.get(updated, "history")) as f64
         if index >= 0 && index + 1 < count {
-            return DispatchOut(json.set(updated, "historyIndex", index + 1.0), false)
+            let next = json.set(updated, "historyIndex", index + 1.0)
+            return DispatchOut(apply_nav_title(next), false)
         }
-        return DispatchOut(updated, false)
+        return DispatchOut(apply_nav_title(updated), false)
     }
     if action == "desktop:clear-route" {
-        let next = json.set(json.set(updated, "historyIndex", -1.0), "history", json.array())
+        let next = apply_nav_title(json.set(json.set(updated, "historyIndex", -1.0), "history", json.array()))
         return DispatchOut(next, false)
     }
 
@@ -389,8 +452,25 @@ fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
         print("[desktop] external route skipped in DevLang renderer: ${route}")
     }
     return DispatchOut(updated, false)
-}
     }
+}
+
+/** Rust parity (`resolved_window_title`): `{base}` or `{base} - {route}`. */
+fn apply_nav_title(env: json.Value): json.Value {
+    unsafe {
+    let baseTitle = member_str(env, "baseTitle", "Elit")
+    let index = member_num(env, "historyIndex", -1.0)
+    let history = json.get(env, "history")
+    let count = json.len(history) as i64
+    if index >= 0 && index < count {
+        let route = json.string(json.at(history, index))
+        win_set_title(baseTitle + " - " + route)
+        return env
+    }
+    win_set_title(baseTitle)
+    return env
+    }
+}
 
 fn nav_to(env: json.Value, route: str): json.Value {
     unsafe {
@@ -412,34 +492,27 @@ fn nav_to(env: json.Value, route: str): json.Value {
     let appended = json.push(kept, route)
     let withHistory = json.set(env, "history", appended)
     let withIndex = json.set(withHistory, "historyIndex", json.len(appended) as f64 - 1.0)
-    let baseTitle = member_str(withIndex, "baseTitle", "Elit")
-    win_set_title(baseTitle + " — " + route)
-    return withIndex
-}
+    return apply_nav_title(withIndex)
     }
+}
 
 /**
  * Assemble {action, route, payload} from the element's nativeAction /
  * nativeRoute / nativePayload props. `payload` carries the control event
- * ({event, sourceTag, inputType?, value?}).
+ * ({event, sourceTag, inputType?, value?/checked?}).
  */
 fn build_interaction(node: json.Value, payload: json.Value): json.Value {
     let props = node_props(node)
-    let step1 = json.set(json.object(), "action", json.null_value())
-    if json.has(props, "nativeAction") {
-        step1 = json.set(step1, "action", json.get(props, "nativeAction"))
-    }
-    let step2 = json.set(step1, "route", json.null_value())
-    if json.has(props, "nativeRoute") {
-        step2 = json.set(step2, "route", json.get(props, "nativeRoute"))
-    }
+    let interaction = json.object()
+    let withAction = json.set(interaction, "action", member_json_or_null(props, "nativeAction"))
+    let withRoute = json.set(withAction, "route", member_json_or_null(props, "nativeRoute"))
     if json.has(props, "nativePayload") {
         let raw = json.string(json.get(props, "nativePayload"))
         if json.valid(raw) {
-            return json.set(step2, "payload", json.parse(raw))
+            return json.set(withRoute, "payload", json.parse(raw))
         }
     }
-    return json.set(step2, "payload", payload)
+    return json.set(withRoute, "payload", payload)
 }
 
 fn dispatch_press(env: json.Value, node: json.Value): DispatchOut {
@@ -459,12 +532,46 @@ fn dispatch_change(env: json.Value, node: json.Value, value: str): DispatchOut {
     return dispatch(env, build_interaction(node, withValue))
 }
 
+fn dispatch_checked_change(env: json.Value, node: json.Value, checked: bool): DispatchOut {
+    let payload = json.object()
+    let withEvent = json.set(payload, "event", "change")
+    let withTag = json.set(withEvent, "sourceTag", source_tag(node))
+    let withChecked = json.set(withTag, "checked", checked)
+    return dispatch(env, build_interaction(node, withChecked))
+}
 
-/**
- * Height (column context) or width (row context) the node occupies.
- * Subset of the Rust layout: fixed width/height, padding (first value),
- * gap, flexDirection.
- */
+// ---------- tree walking (measure + draw) ----------
+
+/** Per-component natural height; -1 when the generic flow applies. */
+fn component_height(node: json.Value, style: json.Value): f64 {
+    let component = node_component(node)
+    if component == "Divider" { return 9.0 }
+    if component == "Progress" { return 14.0 }
+    if component == "Toggle" { return 24.0 }
+    if component == "Slider" { return 24.0 }
+    if component == "Picker" { return 36.0 }
+    if component == "Image" || component == "WebView" || component == "Media" || component == "Canvas" {
+        return pick(css_px(member_str(style, "height", ""), -1.0), 80.0)
+    }
+    if component == "Vector" {
+        return pick(css_px(member_str(style, "height", ""), -1.0), 100.0)
+    }
+    return -1.0
+}
+
+fn button_chrome(styleBg: str, pressed: bool, hovered: bool): i32 {
+    if styleBg != "" {
+        return parse_color(styleBg, color_button_idle())
+    }
+    if pressed && hovered {
+        return color_accent_pressed()
+    }
+    if hovered {
+        return color_accent_hover()
+    }
+    return color_accent()
+}
+
 fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool): f64 {
     unsafe {
     let style = style_of(node)
@@ -513,14 +620,18 @@ fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool
     }
 
     let content = choose(horizontalChildren, largest, total)
-    let minSize = choose(is_button(node) || is_input(node), 36.0, 0.0)
+    let minSize = choose(is_button(node) || is_input(node) || is_toggle(node) || is_slider(node) || is_picker(node), 36.0, 0.0)
     let result = content + padding * 2.0
+    let displayHeight = component_height(node, style)
+    if displayHeight >= 0 {
+        return choose(displayHeight > result, displayHeight, result)
+    }
     if result < minSize {
         return minSize
     }
     return result
-}
     }
+}
 
 /**
  * Draw one node (and its subtree) at x/y inside availW. `horizontal` is the
@@ -557,8 +668,13 @@ fn walk(
         return WalkOut(env, regions, height, width)
     }
 
+    let component = node_component(node)
     let input = is_input(node)
     let pressable = is_button(node)
+    let toggle = is_toggle(node)
+    let slider = is_slider(node)
+    let picker = is_picker(node)
+    let interactive = input || toggle || slider || picker || pressable
     let horizontalChildren = strings.startsWith(member_str(style, "flexDirection", "column"), "row")
     let gap = css_px(member_str(style, "gap", ""), 0.0)
 
@@ -566,7 +682,6 @@ fn walk(
     let children = node_children(node)
     let count = json.len(children) as i64
 
-    // Measure children first so auto sizes are exact.
     let sizes = json.array()
     let contentMain: f64 = 0.0
     let contentCross: f64 = 0.0
@@ -587,10 +702,57 @@ fn walk(
 
     let fixedW = css_px(member_str(style, "width", ""), -1.0)
     let fixedH = css_px(member_str(style, "height", ""), -1.0)
-    let minH = choose(input || pressable, 36.0, 0.0)
+    let displayH = component_height(node, style)
+    let minH = choose(interactive || pressable, 36.0, 0.0)
     let content = contentMain + padding * 2.0
     let boxW: f64 = pick(fixedW, choose(horizontalChildren, contentMain + padding * 2.0, availW))
-    let boxH: f64 = pick(fixedH, choose(content < minH, minH, content))
+    let boxH: f64 = pick(fixedH, choose(displayH >= 0, displayH, choose(content < minH, minH, content)))
+
+    if !measureOnly && component == "Divider" {
+        let lineY = y + boxH / 2.0
+        win_fill_rect((x + 4.0) as i32, lineY as i32, (boxW - 8.0) as i32, 1, color_outline())
+        return WalkOut(env, regions, boxW, boxH)
+    }
+    if !measureOnly && component == "Progress" {
+        let maxValue = member_num(node_props(node), "max", 0.0)
+        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
+        if json.has(node_props(node), "value") && maxValue > 0.0 {
+            let ratio = member_num(node_props(node), "value", 0.0) / maxValue
+            let clamped = choose(ratio < 0.0, 0.0, choose(ratio > 1.0, 1.0, ratio))
+            win_fill_rect((x + 2.0) as i32, (y + 2.0) as i32,
+                ((boxW - 4.0) * clamped) as i32, (boxH - 4.0) as i32, color_accent())
+        }
+        return WalkOut(env, regions, boxW, boxH)
+    }
+    if !measureOnly && component == "Image" {
+        win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, color_surface())
+        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
+        win_text_sized((x + 8.0) as i32, (y + 8.0) as i32,
+            "[image] " + member_str(node_props(node), "src", ""), color_dim(), 13)
+        return WalkOut(env, regions, boxW, boxH)
+    }
+    if !measureOnly && (component == "WebView" || component == "Media" || component == "Math") {
+        win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, color_surface())
+        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
+        win_text_sized((x + 8.0) as i32, (y + 8.0) as i32,
+            component + " surface: Rust host only", color_dim(), 13)
+        return WalkOut(env, regions, boxW, boxH)
+    }
+    if !measureOnly && component == "Canvas" {
+        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
+        win_text_sized((x + 8.0) as i32, (y + 8.0) as i32, "canvas drawOps: subset pending", color_dim(), 13)
+        return WalkOut(env, regions, boxW, boxH)
+    }
+    if !measureOnly && component == "Vector" {
+        return draw_vector(env, node, x, y, boxW, boxH, regions)
+    }
+    if !measureOnly && component == "Link" {
+        let label = first_text_of(node)
+        win_text_sized(x as i32, (y + 5.0) as i32, label, color_accent(), 16)
+        let labelW = win_text_width(label, 16) as f64
+        win_fill_rect(x as i32, (y + 21.0) as i32, labelW as i32, 1, color_accent())
+        return WalkOut(env, regions, labelW, 27.0)
+    }
 
     if !measureOnly && json.has(style, "backgroundColor") {
         let bgText = json.string(json.get(style, "backgroundColor"))
@@ -598,9 +760,6 @@ fn walk(
         if bg >= 0 {
             win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, bg)
         }
-    }
-    if !measureOnly && input {
-        win_rect_outline(x as i32, y as i32, boxW as i32, boxH as i32, color_outline())
     }
 
     let childEnv = env
@@ -626,16 +785,64 @@ fn walk(
     let pressed = win_mouse_down() == 1
 
     if !measureOnly && pressable {
-        // Default button chrome (hover/pressed feedback), or user background.
         let styleBg = member_str(style, "backgroundColor", "")
-        let chrome = button_chrome(styleBg, pressed, hovered)
+        let chrome = button_chrome(styleBg, pressed && hovered, hovered)
         win_fill_rect(x as i32, y as i32, boxW as i32, boxH as i32, chrome)
         let label = first_text_of(node)
-        let labelSize: i32 = 15
-        let labelW = win_text_width(label, labelSize) as f64
+        let labelW = win_text_width(label, 15) as f64
         let labelX = x + (boxW - labelW) / 2.0
         let labelY = y + (boxH - 15.0) / 2.0
-        win_text_sized(labelX as i32, labelY as i32, label, 0xffffff, labelSize)
+        win_text_sized(labelX as i32, labelY as i32, label, 0xffffff, 15)
+    }
+
+    if !measureOnly && toggle {
+        let checked = state_is_true(childEnv, binding_id_of(node),
+            member_bool(node_props(node), "checked", false))
+        let box = 18.0
+        let boxY = y + (boxH - box) / 2.0
+        win_rect_outline(x as i32, boxY as i32, box as i32, box as i32, color_outline())
+        if checked {
+            win_fill_rect((x + 3.0) as i32, (boxY + 3.0) as i32, (box - 6.0) as i32, (box - 6.0) as i32, color_accent())
+        }
+        let label = first_text_of(node)
+        win_text_sized((x + box + 10.0) as i32, (y + (boxH - 21.0) / 2.0) as i32, label, color_text(), 15)
+    }
+
+    if !measureOnly && slider {
+        let props = node_props(node)
+        let sliderMin = member_num(props, "min", 0.0)
+        let sliderMax = member_num(props, "max", 100.0)
+        let bindingId = binding_id_of(node)
+        let value = state_text(childEnv, bindingId, member_str(props, "value", ""))
+        let parsed = css_px(value, sliderMin)
+        let clamped = choose(parsed < sliderMin, sliderMin, choose(parsed > sliderMax, sliderMax, parsed))
+        let span = choose(sliderMax - sliderMin == 0.0, 1.0, sliderMax - sliderMin)
+        let trackY = y + boxH / 2.0
+        win_fill_rect(x as i32, (trackY - 2.0) as i32, boxW as i32, 4, color_outline())
+        let ratio = (clamped - sliderMin) / span
+        let thumbX = x + (boxW - 12.0) * ratio
+        win_fill_rect(thumbX as i32, (trackY - 8.0) as i32, 12, 16, color_accent())
+    }
+
+    if !measureOnly && picker {
+        let props = node_props(node)
+        let options = member_json_array(props, "options")
+        let bindingId = binding_id_of(node)
+        let current = state_text(childEnv, bindingId, "")
+        let optionCount = json.len(options) as i64
+        let oi: i64 = 0
+        let shown = false
+        while oi < optionCount {
+            let option = json.at(options, oi)
+            if member_str(option, "value", "") == current {
+                win_text_sized((x + padding + 8.0) as i32, (y + 8.0) as i32,
+                    member_str(option, "label", current), color_text(), 15)
+                oi = optionCount
+            }
+            oi += 1
+        }
+        void (shown)
+        win_text_sized((x + padding + 8.0) as i32, (y + 8.0) as i32, current, color_text(), 15)
     }
 
     if !measureOnly && input {
@@ -658,23 +865,90 @@ fn walk(
     }
 
     let outRegions = childRegions
-    if !measureOnly && (input || pressable) {
+    if !measureOnly && interactive {
         let region = json.object()
         let withBox = json.set(json.set(json.set(json.set(region,
             "x", x), "y", y), "w", boxW), "h", boxH)
         let withNode = json.set(withBox, "node", node)
-        let withInput = json.set(withNode, "input", input)
+        let kind = choose_str(input, "input", choose_str(toggle, "toggle",
+            choose_str(slider, "slider", choose_str(picker, "picker", "press"))))
+        let withKind = json.set(withNode, "kind", kind)
+        let withInput = json.set(withKind, "input", input)
         outRegions = json.push(outRegions, withInput)
     }
 
     let mainSize = choose(horizontal, boxW, boxH)
     let crossSize = choose(horizontal, boxH, boxW)
     return WalkOut(childEnv, outRegions, mainSize, crossSize)
-}
     }
+}
+
+// ---------- vector drawing ----------
+
+/**
+ * Vector component: SVG-like viewBox + element children
+ * (circle/rect/ellipse with cx/cy/r or x/y/width/height + fill/stroke).
+ */
+fn draw_vector(env: json.Value, node: json.Value, x: f64, y: f64, boxW: f64, boxH: f64, regions: json.Value): WalkOut {
+    unsafe {
+    let props = node_props(node)
+    let parts = view_box_parts(member_str(props, "viewBox", "0 0 100 100"))
+    let minX = json.float(json.at(parts, 0))
+    let minY = json.float(json.at(parts, 1))
+    let viewW = json.float(json.at(parts, 2))
+    let viewH = json.float(json.at(parts, 3))
+    let safeW = choose(viewW <= 0.0, 100.0, viewW)
+    let safeH = choose(viewH <= 0.0, 100.0, viewH)
+
+    let children = node_children(node)
+    let count = json.len(children) as i64
+    let i: i64 = 0
+    while i < count {
+        let child = json.at(children, i)
+        let shape = source_tag(child)
+        let cprops = node_props(child)
+        let fill = parse_color(member_str(cprops, "fill", ""), -1)
+        let stroke = parse_color(member_str(cprops, "stroke", ""), -1)
+        let strokeWidth = css_px(member_str(cprops, "strokeWidth", ""), 1.0) as i32
+
+        if shape == "circle" {
+            let cx = member_num(cprops, "cx", 0.0)
+            let cy = member_num(cprops, "cy", 0.0)
+            let r = member_num(cprops, "r", 0.0)
+            let px = x + (cx - r - minX) / safeW * boxW
+            let py = y + (cy - r - minY) / safeH * boxH
+            win_ellipse(px as i32, py as i32,
+                (r * 2.0 / safeW * boxW) as i32, (r * 2.0 / safeH * boxH) as i32,
+                fill, stroke, strokeWidth)
+        } else if shape == "ellipse" {
+            let cx = member_num(cprops, "cx", 0.0)
+            let cy = member_num(cprops, "cy", 0.0)
+            let rx = member_num(cprops, "rx", 0.0)
+            let ry = member_num(cprops, "ry", 0.0)
+            let px = x + (cx - rx - minX) / safeW * boxW
+            let py = y + (cy - ry - minY) / safeH * boxH
+            win_ellipse(px as i32, py as i32,
+                (rx * 2.0 / safeW * boxW) as i32, (ry * 2.0 / safeH * boxH) as i32,
+                fill, stroke, strokeWidth)
+        } else if shape == "rect" {
+            let vx = member_num(cprops, "x", 0.0)
+            let vy = member_num(cprops, "y", 0.0)
+            let vw = member_num(cprops, "width", 0.0)
+            let vh = member_num(cprops, "height", 0.0)
+            let rr = member_num(cprops, "rx", 0.0)
+            let px = x + (vx - minX) / safeW * boxW
+            let py = y + (vy - minY) / safeH * boxH
+            win_round_rect(px as i32, py as i32,
+                (vw / safeW * boxW) as i32, (vh / safeH * boxH) as i32,
+                (rr / safeW * boxW) as i32, fill, stroke, strokeWidth)
+        }
+        i += 1
+    }
+    return WalkOut(env, regions, boxW, boxH)
+    }
+}
 
 // ---------- focus + event handling ----------
-
 
 fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): DispatchOut {
     unsafe {
@@ -688,6 +962,16 @@ fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): Dispatc
         let rh = member_num(region, "h", 0.0)
         if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
             let node = json.get(region, "node")
+            let kind = member_str(region, "kind", "press")
+            if kind == "toggle" {
+                return toggle_press(env, node)
+            }
+            if kind == "slider" {
+                return slider_press(env, node, mx, rx, rw)
+            }
+            if kind == "picker" {
+                return picker_press(env, node)
+            }
             if member_bool(region, "input", false) {
                 let bindingId = binding_id_of(node)
                 if bindingId != "" {
@@ -707,8 +991,78 @@ fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): Dispatc
     let cleared = json.set(json.set(env, "focusedTag", ""), "focusedNode", json.null_value())
     win_edit_end()
     return DispatchOut(cleared, false)
-}
     }
+}
+
+fn toggle_press(env: json.Value, node: json.Value): DispatchOut {
+    let bindingId = binding_id_of(node)
+    let checked = !state_is_true(env, bindingId,
+        member_bool(node_props(node), "checked", false))
+    if bindingId != "" {
+        let state = json.get(env, "state")
+        let next = json.set(env, "state", json.set(state, bindingId,
+            choose_str(checked, "true", "false")))
+        return dispatch_checked_change(next, node, checked)
+    }
+    return dispatch_checked_change(env, node, checked)
+}
+
+fn slider_press(env: json.Value, node: json.Value, mx: f64, rx: f64, rw: f64): DispatchOut {
+    let props = node_props(node)
+    let sliderMin = member_num(props, "min", 0.0)
+    let sliderMax = member_num(props, "max", 100.0)
+    let span = choose(sliderMax - sliderMin == 0.0, 1.0, sliderMax - sliderMin)
+    let ratio = choose(rw == 0.0, 0.0, (mx - rx) / rw)
+    let raw = sliderMin + ratio * span
+    let step = member_num(props, "step", 0.0)
+    let value = choose(step > 0.0, sliderMin + math.floor((raw - sliderMin) / step) * step, raw)
+    let bindingId = binding_id_of(node)
+    let text = format_number(value)
+    if bindingId != "" {
+        let state = json.get(env, "state")
+        let next = json.set(env, "state", json.set(state, bindingId, text))
+        return dispatch_change(next, node, text)
+    }
+    return dispatch_change(env, node, text)
+}
+
+fn picker_press(env: json.Value, node: json.Value): DispatchOut {
+    let props = node_props(node)
+    let options = member_json_array(props, "options")
+    let optionCount = json.len(options) as i64
+    if optionCount == 0 {
+        return DispatchOut(env, false)
+    }
+    let bindingId = binding_id_of(node)
+    let current = state_text(env, bindingId, "")
+    let nextIndex: i64 = -1
+    let i: i64 = 0
+    while i < optionCount {
+        let option = json.at(options, i)
+        if member_str(option, "value", "") == current {
+            nextIndex = i + 1
+            i = optionCount
+        }
+        i += 1
+    }
+    if nextIndex < 0 {
+        nextIndex = 0
+    }
+    if nextIndex >= optionCount {
+        nextIndex = 0
+    }
+    let chosen = json.at(options, nextIndex)
+    if member_bool(chosen, "disabled", false) {
+        return DispatchOut(env, false)
+    }
+    let value = member_str(chosen, "value", "")
+    if bindingId != "" {
+        let state = json.get(env, "state")
+        let next = json.set(env, "state", json.set(state, bindingId, value))
+        return dispatch_change(next, node, value)
+    }
+    return dispatch_change(env, node, value)
+}
 
 fn handle_editing(env: json.Value): DispatchOut {
     unsafe {
@@ -724,8 +1078,8 @@ fn handle_editing(env: json.Value): DispatchOut {
         return dispatch_change(env, node, win_edit_text())
     }
     return DispatchOut(env, false)
-}
     }
+}
 
 // ---------- payload ----------
 
@@ -796,16 +1150,13 @@ fn init_state(payload: json.Value): json.Value {
         if json.has(descriptor, "id") {
             let id = json.string(json.get(descriptor, "id"))
             let valueType = member_str(descriptor, "type", "string")
-            let initial = json.null_value()
-            if json.has(descriptor, "initialValue") {
-                initial = json.get(descriptor, "initialValue")
-            }
+            let initial = member_json_or_null(descriptor, "initialValue")
             let kind = json.kind(initial)
             let display = ""
             if valueType == "number" && kind == "number" {
                 display = format_number(json.float(initial))
             } else if valueType == "boolean" && kind == "bool" {
-                display = pick_str(json.bool(initial), "true", "false")
+                display = choose_str(json.bool(initial), "true", "false")
             } else if valueType == "string-array" && kind == "array" {
                 display = join_string_array(initial)
             } else if kind == "string" {
@@ -818,17 +1169,36 @@ fn init_state(payload: json.Value): json.Value {
     return state
 }
 
-fn init_env(payload: json.Value, interactionFile: str, interactionStdout: bool): json.Value {
+fn init_env(payload: json.Value, interactionFile: str, interactionStdout: bool, emitReady: bool): json.Value {
     let env = json.object()
     let withBase = json.set(env, "baseTitle", window_str(payload, "title", "Elit"))
     let withFile = json.set(withBase, "interactionFile", interactionFile)
     let withStdout = json.set(withFile, "interactionStdout", interactionStdout)
-    let withState = json.set(withStdout, "state", init_state(payload))
+    let withEmit = json.set(withStdout, "emitReadyRequested", emitReady)
+    let withReadyFlag = json.set(withEmit, "readyEmitted", false)
+    let withState = json.set(withReadyFlag, "state", init_state(payload))
     let withHistory = json.set(withState, "history", json.array())
     let withIndex = json.set(withHistory, "historyIndex", -1.0)
     let withFocus = json.set(withIndex, "focusedTag", "")
     let withFocusedNode = json.set(withFocus, "focusedNode", json.null_value())
     return json.set(withFocusedNode, "lastLine", "")
+}
+
+/** First-frame `desktop:ready` interaction when emitReady is set. */
+fn emit_ready_once(env: json.Value, payload: json.Value): DispatchOut {
+    if member_bool(env, "readyEmitted", true) || !member_bool(env, "emitReadyRequested", false) {
+        return DispatchOut(env, false)
+    }
+    let readyPayload = json.object()
+    let withTitle = json.set(readyPayload, "title", member_str(env, "baseTitle", "Elit"))
+    let withAuto = json.set(withTitle, "autoClose", window_bool(payload, "autoClose", true))
+    let route = member_json_or_null(apply_nav_title(env), "currentRoute")
+    let interaction = json.object()
+    let withAction = json.set(interaction, "action", "desktop:ready")
+    let withRoute = json.set(withAction, "route", route)
+    let ready = json.set(withRoute, "payload", withAuto)
+    let out = dispatch(env, ready)
+    return DispatchOut(json.set(out.env, "readyEmitted", true), out.quit)
 }
 
 // ---------- main loop ----------
@@ -858,9 +1228,16 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
     let clicked = false
     let mutableEnv = env
 
+    let readyOut = emit_ready_once(mutableEnv, payload)
+    mutableEnv = readyOut.env
+    if readyOut.quit {
+        quit = true
+    }
+
     while win_should_close() == 0 {
         win_pump()
         win_begin_frame()
+        regions = json.array()
 
         let mx = win_mouse_x() as f64
         let my = win_mouse_y() as f64
@@ -891,9 +1268,9 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
             i += 1
         }
 
-        // Hover cursor over text inputs.
+        let regionCount = json.len(regions) as i64
         let hoverInput = false
-        let ri: i64 = json.len(regions) as i64 - 1
+        let ri: i64 = regionCount - 1
         while ri >= 0 {
             let region = json.at(regions, ri)
             let rx = member_num(region, "x", 0.0)
@@ -901,7 +1278,8 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
             let rw = member_num(region, "w", 0.0)
             let rh = member_num(region, "h", 0.0)
             if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
-                hoverInput = member_bool(region, "input", false)
+                let kind = member_str(region, "kind", "press")
+                hoverInput = member_bool(region, "input", false) || kind == "slider"
                 ri = 0
             }
             ri -= 1
@@ -915,13 +1293,13 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
         win_end_frame()
         frames += 1
 
-        // Selftest: synthetic press on the first pressable region at frame 30.
         if selftest && frames == 30 && !clicked {
             let count = json.len(regions) as i64
             let si: i64 = 0
             while si < count {
                 let region = json.at(regions, si)
-                if !member_bool(region, "input", false) {
+                let kind = member_str(region, "kind", "press")
+                if kind == "press" {
                     let node = json.get(region, "node")
                     let out = dispatch_press(mutableEnv, node)
                     mutableEnv = out.env
@@ -951,8 +1329,8 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
 
     win_destroy()
     return 0
-}
     }
+}
 
 fn fail_with(message: str): i32 {
     print(message)
@@ -993,6 +1371,7 @@ fn main(): i32 {
 
     let interactionFile = ""
     let interactionStdout = false
+    let emitReady = false
     if json.has(payload, "interactionOutput") {
         let output = json.get(payload, "interactionOutput")
         if json.kind(output) == "object" {
@@ -1000,10 +1379,11 @@ fn main(): i32 {
                 interactionFile = json.string(json.get(output, "file"))
             }
             interactionStdout = member_bool(output, "stdout", false)
+            emitReady = member_bool(output, "emitReady", false)
         }
     }
 
-    let env = init_env(payload, interactionFile, interactionStdout)
+    let env = init_env(payload, interactionFile, interactionStdout, emitReady)
     return run_app(env, payload, selftest)
 }
 

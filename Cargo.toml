@@ -12,10 +12,6 @@ path = "desktop/lib.rs"
 name = "elit-desktop"
 path = "desktop/main.rs"
 
-[[bin]]
-name = "elit-desktop-native"
-path = "desktop/native_main.rs"
-
 [features]
 default = ["runtime-quickjs", "runtime-external"]
 runtime-quickjs = ["dep:rquickjs"]

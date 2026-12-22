@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import {
@@ -112,52 +112,63 @@ function buildDesktopRuntime(options: EnsureBinaryOptions): void {
 }
 
 function buildDesktopNativeRuntime(options: EnsureNativeBinaryOptions): void {
-    const args = [
-        'build',
-        '--manifest-path',
-        resolve(PACKAGE_ROOT, 'Cargo.toml'),
-        '--bin',
-        'elit-desktop-native',
-    ];
+    const devlangExe = resolveDevLangExecutable();
+    const outDir = desktopDevLangOutputDir(options.cargoTargetDir);
+    const binIsWindows = isWindowsTarget(options.triple);
+    const outFile = join(outDir, binIsWindows ? 'elit-desktop-native.exe' : 'elit-desktop-native');
+    const entrySource = resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'main.dev');
+    const shimDll = join(resolve(PACKAGE_ROOT, 'desktop', 'devlang'), 'elitwin.dll');
 
-    if (options.release) {
-        args.push('--release');
-    }
+    mkdirSync(outDir, { recursive: true });
 
-    if (options.triple) {
-        args.push('--target', options.triple);
-    }
-
-    const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        CARGO_TARGET_DIR: desktopNativeCargoTargetDir(options.cargoTargetDir),
-    };
-
-    const iconPath = resolveDesktopIcon(options.entryPath);
-    if (iconPath) {
-        env.ELIT_DESKTOP_EXE_ICON = iconPath;
-        env.WAPK_EXE_ICON = iconPath;
-    }
-
-    const result = spawnSync('cargo', args, {
-        cwd: PACKAGE_ROOT,
-        env,
+    const result = spawnSync(devlangExe, [
+        'bundle', entrySource, '-o', outFile,
+    ], {
+        cwd: resolve(PACKAGE_ROOT, '..', '..'),
         stdio: 'inherit',
         windowsHide: true,
     });
 
     if (result.error) {
         if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-            throw new Error('Cargo is required for desktop native mode but was not found in PATH.');
+            throw new Error('The DevLang CLI (d) is required for desktop native mode but was not found. Install DevLang or set ELIT_DEVLANG_EXE.');
         }
 
         throw result.error;
     }
 
     if (result.status !== 0) {
-        printDesktopCargoFailureHint('native');
         process.exit(result.status ?? 1);
     }
+
+    // The renderer resolves its Win32 FFI shim from the executable directory.
+    copyFileSync(shimDll, join(outDir, 'elitwin.dll'));
+}
+
+function resolveDevLangExecutable(): string {
+    const override = process.env.ELIT_DEVLANG_EXE;
+    if (override && existsSync(override)) {
+        return override;
+    }
+
+    const sibling = resolve(PACKAGE_ROOT, '..', '..', 'DevLang', 'target', 'release',
+        isWindowsTarget() ? 'd.exe' : 'd');
+    if (existsSync(sibling)) {
+        return sibling;
+    }
+
+    return 'd';
+}
+
+function desktopDevLangOutputDir(configuredTargetDir?: string): string {
+    return resolve(resolveDesktopCargoTargetBaseDir(
+        PACKAGE_ROOT,
+        process.cwd(),
+        {
+            ...process.env,
+            ...(configuredTargetDir ? { ELIT_DESKTOP_CARGO_TARGET_DIR: configuredTargetDir } : {}),
+        },
+    ), 'native');
 }
 
 function findDesktopBinary(
