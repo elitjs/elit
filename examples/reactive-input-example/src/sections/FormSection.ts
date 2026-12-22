@@ -23,7 +23,14 @@ export function FormSection() {
     const emailError = computed([email], (e) => {
         const value = e.trim();
         if (!value) return 'Email is required.';
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'Email looks invalid.';
+        // Linear (non-backtracking) shape check: exactly one "@", a non-empty
+        // domain containing one ".", and no whitespace anywhere.
+        const atIndex = value.indexOf('@');
+        if (atIndex <= 0 || value.indexOf('@', atIndex + 1) !== -1) return 'Email looks invalid.';
+        const domain = value.slice(atIndex + 1);
+        const dotIndex = domain.lastIndexOf('.');
+        if (dotIndex <= 0 || dotIndex === domain.length - 1) return 'Email looks invalid.';
+        if (/\s/.test(value)) return 'Email looks invalid.';
         return '';
     });
     const ageError = computed([age], (a) => (a < 13 ? 'Must be at least 13.' : a > 120 ? 'That age is unlikely.' : ''));
