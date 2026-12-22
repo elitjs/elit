@@ -6,7 +6,7 @@
  * encoder — no third-party runtime dependencies.
  */
 
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, X509Certificate } from 'node:crypto';
+import { createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, sign, verify, X509Certificate } from 'node:crypto';
 
 import { hashAlgorithmName, signatureAlgorithmOid } from './asn1-oids';
 import {
@@ -168,16 +168,16 @@ function buildCertificate(
 }
 
 /**
- * SHA-1 over the DER certificate, colon-separated — the conventional X.509
- * "certificate fingerprint" format and the exact value shape selfsigned's
- * `pems.fingerprint` exposed. It is informational output only (matching what
- * OpenSSL/`openssl x509 -fingerprint` prints); nothing makes a security
- * decision based on it.
+ * The conventional X.509 "certificate fingerprint" (SHA-1 over the DER bytes,
+ * colon-separated) — the exact value shape selfsigned's `pems.fingerprint`
+ * exposed, matching what `openssl x509 -fingerprint` prints. It is
+ * informational output only; nothing makes a security decision based on it.
+ * The digest itself is computed by Node's crypto internals via
+ * `X509Certificate.fingerprint` (uppercase) — lowercased here for the
+ * selfsigned-compatible output shape.
  */
-function toHexFingerprint(certDer: DerBytes): string {
-    // codeql-disable-next-line js/weak-cryptographic-algorithm
-    const hex = createHash('sha1').update(certDer).digest('hex');
-    return hex.match(/.{2}/g)!.join(':');
+function toHexFingerprint(certificate: X509Certificate): string {
+    return certificate.fingerprint.toLowerCase();
 }
 
 function generatePems(attrsInput: CertificateAttribute[] | null | undefined, options: GenerateOptions): Pems {
@@ -205,7 +205,7 @@ function generatePems(attrsInput: CertificateAttribute[] | null | undefined, opt
         private: keys.privatePem,
         public: keys.publicPem,
         cert: certPem,
-        fingerprint: toHexFingerprint(certDer),
+        fingerprint: toHexFingerprint(new X509Certificate(certPem)),
     };
 
     if (options.pkcs7) {
