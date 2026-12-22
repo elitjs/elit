@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.1] - 2026-12-22
+
+### Changed
+- **`@elitjs/server` drops the `ws` dependency** - `WebSocketServer` types now come from `@elitjs/ws` (the in-repo dependency-free WebSocket implementation) instead of the external `ws` package; `ws` and `@types/ws` are removed from the package devDependencies and `ws` is no longer kept external in the build config.
+
+## [4.1.0] - 2026-12-22
+
 ## [4.1.0] - 2026-12-22
 
 ### Added

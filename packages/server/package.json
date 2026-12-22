@@ -1,6 +1,6 @@
 {
   "name": "@elitjs/server",
-  "version": "4.1.0",
+  "version": "4.1.1",
   "description": "Dev server, router, and WebSocket orchestration for Elit",
   "type": "module",
   "main": "dist/index.cjs",
@@ -51,9 +51,7 @@
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
-    "@types/ws": "^8.5.13",
     "tsup": "^8.0.0",
-    "typescript": "^5.3.0",
-    "ws": "^8.21.1"
+    "typescript": "^5.3.0"
   }
 }
