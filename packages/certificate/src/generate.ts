@@ -167,7 +167,15 @@ function buildCertificate(
     return { certPem, certDer: certificate };
 }
 
+/**
+ * SHA-1 over the DER certificate, colon-separated — the conventional X.509
+ * "certificate fingerprint" format and the exact value shape selfsigned's
+ * `pems.fingerprint` exposed. It is informational output only (matching what
+ * OpenSSL/`openssl x509 -fingerprint` prints); nothing makes a security
+ * decision based on it.
+ */
 function toHexFingerprint(certDer: DerBytes): string {
+    // codeql-disable-next-line js/weak-cryptographic-algorithm
     const hex = createHash('sha1').update(certDer).digest('hex');
     return hex.match(/.{2}/g)!.join(':');
 }
