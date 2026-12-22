@@ -1,0 +1,75 @@
+{
+  "window": {
+    "title": "Elit DevLang Renderer",
+    "width": 900,
+    "height": 560,
+    "center": true,
+    "autoClose": true
+  },
+  "interactionOutput": {
+    "file": ".elit-devlang-selftest.jsonl",
+    "stdout": false,
+    "emitReady": true
+  },
+  "tree": {
+    "platform": "win32",
+    "roots": [
+      {
+        "kind": "element",
+        "component": "Panel",
+        "sourceTag": "page",
+        "props": {
+          "style": {
+            "backgroundColor": "#10141c",
+            "padding": "24px",
+            "gap": "16px"
+          }
+        },
+        "events": [],
+        "children": [
+          { "kind": "text", "value": "Elit DevLang Renderer" },
+          {
+            "kind": "element",
+            "component": "Text",
+            "sourceTag": "subtitle",
+            "props": {
+              "style": { "color": "#9aa3b5", "fontSize": "14px" }
+            },
+            "events": [],
+            "children": [
+              { "kind": "text", "value": "Immediate-mode Win32 renderer written in DevLang" }
+            ]
+          },
+          {
+            "kind": "element",
+            "component": "Button",
+            "sourceTag": "submit-button",
+            "props": {
+              "nativeAction": "desktop:ping",
+              "style": { "width": "180px" }
+            },
+            "events": ["press"],
+            "children": [
+              { "kind": "text", "value": "Ping host" }
+            ]
+          },
+          {
+            "kind": "element",
+            "component": "Input",
+            "sourceTag": "input",
+            "props": {
+              "type": "text",
+              "nativeBinding": { "id": "email", "kind": "state", "valueType": "string" },
+              "style": { "width": "360px" }
+            },
+            "events": ["input", "change"],
+            "children": []
+          }
+        ]
+      }
+    ],
+    "stateDescriptors": [
+      { "id": "email", "type": "string", "initialValue": "dev@elit.local" }
+    ]
+  }
+}
