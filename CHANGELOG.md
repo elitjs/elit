@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.2] - 2026-12-22
+
+### Fixed
+- **CodeQL code-scanning alerts resolved (all previously `high`)** - `@elitjs/wapk`: `normalizeGeneratedIdentifier` trims dashes with a linear-time scan instead of a backtracking regex (`js/polynomial-redos` on uncontrolled input; behavior unchanged). `examples/reactive-input-example`: the email shape check uses linear string scanning instead of an overlapping-quantifier regex (same `js/polynomial-redos` class). `@elitjs/certificate`: `pems.fingerprint` is computed from Node's built-in `X509Certificate.fingerprint` instead of a manual `createHash('sha1')` — identical output (sha1 over DER, colon-separated, lowercase for selfsigned parity), no weak-algorithm call in package source (`js/weak-cryptographic-algorithm`). The SMTP STARTTLS unit test trusts its own generated certificate via `ca:` instead of disabling verification (test-only).
+
 ## [4.1.1] - 2026-12-22
 
 ### Changed
