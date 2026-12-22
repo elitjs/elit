@@ -411,9 +411,11 @@ describe('smtp protocol implementation', () => {
             client.send('STARTTLS');
             expect(await client.read()).toBe('220 2.0.0 Ready to start TLS');
 
+            // Trust the certificate the test generated itself — full validation
+            // stays enabled (chain via `ca`, hostname checked against `servername`).
             const tlsSocket = tls.connect({
                 socket: client.socket,
-                rejectUnauthorized: false,
+                ca: [pems.cert],
                 servername: 'smtp.elit.local',
             });
             await new Promise<void>((resolve, reject) => {
