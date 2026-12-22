@@ -371,11 +371,53 @@ DEVLANG_API void win_set_title(const char *title) {
     if (wide) HeapFree(GetProcessHeap(), 0, wide);
 }
 
+
+DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
+                             int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    HBRUSH brush = fill >= 0 ? CreateSolidBrush(devlang_to_colorref(fill)) : NULL;
+    HPEN pen = stroke >= 0
+        ? CreatePen(PS_SOLID, strokeWidth > 0 ? strokeWidth : 1, devlang_to_colorref(stroke))
+        : (HBRUSH)GetStockObject(NULL_PEN);
+    HGDIOBJ oldBrush = brush ? SelectObject(g_memDC, brush) : SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+    HGDIOBJ oldPen = SelectObject(g_memDC, pen);
+    Ellipse(g_memDC, x, y, x + w, y + h);
+    SelectObject(g_memDC, oldPen);
+    SelectObject(g_memDC, oldBrush);
+    if (brush) DeleteObject(brush);
+    if (stroke >= 0) DeleteObject(pen);
+}
+
+DEVLANG_API void win_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rx,
+                                int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    HBRUSH brush = fill >= 0 ? CreateSolidBrush(devlang_to_colorref(fill)) : NULL;
+    HPEN pen = stroke >= 0
+        ? CreatePen(PS_SOLID, strokeWidth > 0 ? strokeWidth : 1, devlang_to_colorref(stroke))
+        : (HBRUSH)GetStockObject(NULL_PEN);
+    HGDIOBJ oldBrush = brush ? SelectObject(g_memDC, brush) : SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
+    HGDIOBJ oldPen = SelectObject(g_memDC, pen);
+    RoundRect(g_memDC, x, y, x + w, y + h, rx > 0 ? rx * 2 : 1, rx > 0 ? rx * 2 : 1);
+    SelectObject(g_memDC, oldPen);
+    SelectObject(g_memDC, oldBrush);
+    if (brush) DeleteObject(brush);
+    if (stroke >= 0) DeleteObject(pen);
+}
+
+
+DEVLANG_API void win_line(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                          int32_t rgb, int32_t strokeWidth) {
+    HPEN pen = CreatePen(PS_SOLID, strokeWidth > 0 ? strokeWidth : 1, devlang_to_colorref(rgb));
+    HGDIOBJ oldPen = SelectObject(g_memDC, pen);
+    MoveToEx(g_memDC, x1, y1, NULL);
+    LineTo(g_memDC, x2, y2);
+    SelectObject(g_memDC, oldPen);
+    DeleteObject(pen);
+}
+
 /* ---- focused text-edit buffer (C-owned) ---- */
 
 DEVLANG_API void win_edit_begin(const char *text) {
     if (!text) text = "";
-    strncpy(g_edit, text, ELIT_EDIT_CAPACITY - 1);
+    strncpy(g_edit, text, ELIT_EDIT_CAPACITY - 1); /* hEdit buffer is NUL-guarded below */
     g_edit[ELIT_EDIT_CAPACITY - 1] = 0;
     g_editLen = (int)strlen(g_edit);
     g_editActive = 1;
