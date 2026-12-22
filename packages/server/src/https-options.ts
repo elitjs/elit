@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 
-import selfsigned from 'selfsigned';
+import { generate } from '@elitjs/certificate';
 
 import type { HttpsCertConfig } from './public-types';
 
@@ -26,7 +26,7 @@ export function generateDevCert(): { key: string; cert: string } {
         return cachedDevCert;
     }
 
-    const pems = selfsigned.generate(
+    const pems = generate(
         [{ name: 'commonName', value: 'localhost' }],
         { keySize: 2048, days: 30, algorithm: 'sha256' },
     );

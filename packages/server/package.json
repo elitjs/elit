@@ -1,6 +1,6 @@
 {
   "name": "@elitjs/server",
-  "version": "4.0.4",
+  "version": "4.1.0",
   "description": "Dev server, router, and WebSocket orchestration for Elit",
   "type": "module",
   "main": "dist/index.cjs",
@@ -34,6 +34,7 @@
     "access": "public"
   },
   "dependencies": {
+    "@elitjs/certificate": "file:../certificate",
     "@elitjs/chokidar": "file:../chokidar",
     "@elitjs/core": "file:../core",
     "@elitjs/dom": "file:../dom",
@@ -46,8 +47,7 @@
     "@elitjs/smtp-server": "file:../smtp-server",
     "@elitjs/ws": "file:../ws",
     "@elitjs/wss": "file:../wss",
-    "open": "^11.0.0",
-    "selfsigned": "^2.4.1"
+    "open": "^11.0.0"
   },
   "devDependencies": {
     "@types/node": "^25.0.10",
