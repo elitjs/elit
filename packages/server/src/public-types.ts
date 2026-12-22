@@ -1,8 +1,7 @@
 import type { Server } from 'http';
-import type { WebSocketServer } from 'ws';
-
 import type { Child } from '@elitjs/core';
 import type { ElitSMTPServerConfig, ElitSMTPServerHandle } from '@elitjs/smtp-server';
+import type { WebSocketServer } from '@elitjs/ws';
 
 export interface ResolveConfig {
     alias?: Record<string, string>;
