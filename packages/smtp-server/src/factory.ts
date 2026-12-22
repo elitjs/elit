@@ -1,6 +1,6 @@
 import type { AddressInfo, Server as NetServer } from 'net';
 
-import { SMTPServer } from 'smtp-server';
+import { SMTPServer } from './smtp-server';
 
 import { resolveSmtpServerConfig } from './config';
 import { closeSmtpServer } from './lifecycle';

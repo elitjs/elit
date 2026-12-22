@@ -1,4 +1,4 @@
-import { SMTPServer } from 'smtp-server';
+import { type SMTPServer } from './smtp-server';
 
 export function closeSmtpServer(server: SMTPServer): Promise<void> {
   return new Promise((resolve, reject) => {
