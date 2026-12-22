@@ -12,7 +12,13 @@
  */
 
 #include <windows.h>
+
+#pragma comment(lib, "user32.lib")
+#pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "ole32.lib")
 #include <stdint.h>
+#include <string.h>
+#include <objbase.h>
 
 #ifdef _WIN32
 #define DEVLANG_API __declspec(dllexport)
@@ -413,6 +419,7 @@ DEVLANG_API void win_line(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
     DeleteObject(pen);
 }
 
+
 /* ---- focused text-edit buffer (C-owned) ---- */
 
 DEVLANG_API void win_edit_begin(const char *text) {
@@ -438,3 +445,716 @@ DEVLANG_API int32_t win_edit_enter(void) {
 /* Frame counter for tests */
 static int32_t g_frameNumber = 0;
 DEVLANG_API void win_frame_number(int32_t value) { g_frameNumber = value; }
+
+/* ---- WebView2 hosting (hybrid webview shell) ----
+ *
+ * Pure C: the WebView2 COM interfaces are driven through partial vtable
+ * structs whose member order matches the official WebView2.h declaration
+ * order (verified against Microsoft.Web.WebView2). No WebView2 headers are
+ * included, so the same auto-prepared DLL serves the win_* renderer above.
+ * The loader DLL is resolved at runtime — next to this shim, in the SDK
+ * layout beside it, or on PATH (webview_set_loader overrides).
+ *
+ * Shell exports:
+ *   webview_create(title, w, h, url) / webview_destroy()
+ *   webview_ready / webview_should_close / webview_pump
+ *   webview_navigate(url) / webview_load_html(html) / webview_init_script(js)
+ *   webview_resize(w, h) / webview_set_title(title)
+ *   webview_eval(js) / webview_post(json) / webview_pop_message()
+ */
+
+typedef struct Wv2Vtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    void *get_settings;
+    void *get_source;
+    HRESULT (__stdcall *Navigate)(void *, const wchar_t *);
+    HRESULT (__stdcall *NavigateToString)(void *, const wchar_t *);
+    void *nav_start_add; void *nav_start_rem;
+    void *content_add; void *content_rem;
+    void *src_add; void *src_rem;
+    void *hist_add; void *hist_rem;
+    void *nav_done_add; void *nav_done_rem;
+    void *frame_start_add; void *frame_start_rem;
+    void *frame_done_add; void *frame_done_rem;
+    void *dialog_add; void *dialog_rem;
+    void *perm_add; void *perm_rem;
+    void *proc_fail_add; void *proc_fail_rem;
+    HRESULT (__stdcall *AddScriptToExecuteOnDocumentCreated)(void *, const wchar_t *, void *);
+    void *script_rem;
+    HRESULT (__stdcall *ExecuteScript)(void *, const wchar_t *, void *);
+    void *capture_preview;
+    HRESULT (__stdcall *Reload)(void *);
+    HRESULT (__stdcall *PostWebMessageAsJson)(void *, const wchar_t *);
+    HRESULT (__stdcall *PostWebMessageAsString)(void *, const wchar_t *);
+    HRESULT (__stdcall *add_WebMessageReceived)(void *, void *, void *);
+    void *web_message_rem;
+} Wv2Vtbl;
+
+typedef struct Wv2EnvVtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    HRESULT (__stdcall *CreateCoreWebView2Controller)(void *, HWND, void *);
+    void *filler[28];
+} Wv2EnvVtbl;
+
+typedef struct Wv2CtrlVtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    void *get_is_visible;
+    HRESULT (__stdcall *put_IsVisible)(void *, int32_t);
+    void *get_bounds;
+    HRESULT (__stdcall *put_Bounds)(void *, RECT);
+    void *zoom_get; void *zoom_put;
+    void *zoom_add; void *zoom_rem;
+    void *set_bounds_zoom;
+    void *move_focus;
+    void *move_focus_add; void *move_focus_rem;
+    void *got_focus_add; void *got_focus_rem;
+    void *lost_focus_add; void *lost_focus_rem;
+    void *accel_add; void *accel_rem;
+    void *get_parent; void *put_parent;
+    void *notify_position;
+    void *close;
+    HRESULT (__stdcall *get_CoreWebView2)(void *, void **);
+} Wv2CtrlVtbl;
+
+typedef struct Wv2ArgsVtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    void *get_source;
+    HRESULT (__stdcall *get_WebMessageAsJson)(void *, wchar_t **);
+} Wv2ArgsVtbl;
+
+/* completed-handler vtable: [3] = Invoke */
+typedef struct Wv2HandlerVtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    HRESULT (__stdcall *Invoke)(void *, HRESULT, void *);
+} Wv2HandlerVtbl;
+
+typedef struct WvHandler { Wv2HandlerVtbl *lpVtbl; } WvHandler;
+
+/* ICoreWebView2EnvironmentOptions: [3..10] are the full base interface. */
+typedef struct Wv2OptionsVtbl {
+    void *unknown_query;
+    void *unknown_addref;
+    void *unknown_release;
+    HRESULT (__stdcall *get_AdditionalBrowserArguments)(void *, wchar_t **);
+    HRESULT (__stdcall *put_AdditionalBrowserArguments)(void *, const wchar_t *);
+    HRESULT (__stdcall *get_Language)(void *, wchar_t **);
+    HRESULT (__stdcall *put_Language)(void *, const wchar_t *);
+    HRESULT (__stdcall *get_TargetCompatibleBrowserVersion)(void *, wchar_t **);
+    HRESULT (__stdcall *put_TargetCompatibleBrowserVersion)(void *, const wchar_t *);
+    HRESULT (__stdcall *get_AllowSingleSignOnUsingOSPrimaryAccount)(void *, int32_t *);
+    HRESULT (__stdcall *put_AllowSingleSignOnUsingOSPrimaryAccount)(void *, int32_t);
+} Wv2OptionsVtbl;
+
+typedef struct WvOptions { Wv2OptionsVtbl *lpVtbl; } WvOptions;
+
+/* Chromium flags the WebView2 browser process starts with. Kept empty by
+   default; --no-sandbox helps on some Windows-on-ARM VMs where the Chromium
+   sandbox cannot spawn. */
+static const char *WV2_BROWSER_ARGS = "";
+
+/* Browser executable folder override; empty = installed WebView2 runtime. */
+static const wchar_t *WV2_BROWSER_FOLDER = L"";
+
+/* The loader module is kept so the options object can report the installed
+   runtime version as the compatible target. */
+static HMODULE g_wvLoaderModule = NULL;
+typedef HRESULT (__stdcall *GetAvailableVersionFn)(const wchar_t *, wchar_t **);
+
+static const IID ELIT_IID_IUNKNOWN = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static const IID ELIT_IID_WV2OPTIONS = { 0x2fde08a8, 0x1e9a, 0x4766, { 0x8c, 0x05, 0x95, 0xa9, 0xce, 0xb9, 0xd1, 0xc5 } };
+
+static int iid_equal(const IID *a, const IID *b) {
+    const BYTE *pa = (const BYTE *)a;
+    const BYTE *pb = (const BYTE *)b;
+    int i;
+    for (i = 0; i < 16; i++) {
+        if (pa[i] != pb[i]) return 0;
+    }
+    return 1;
+}
+
+/* Allocate a wide string with the COM allocator for the runtime to free. */
+static wchar_t *shell_co_string(const wchar_t *text) {
+    SIZE_T bytes = (lstrlenW(text) + 1) * sizeof(WCHAR);
+    wchar_t *copy = (wchar_t *)CoTaskMemAlloc(bytes);
+    if (copy) {
+        memcpy(copy, text, bytes);
+    }
+    return copy;
+}
+
+/* The options object travels across apartments inside the WebView2 loader,
+   which needs a proxy — a raw hand-rolled object cannot be marshalled, so
+   back IMarshal with the system free-threaded marshaler. */
+static const IID ELIT_IID_IMARSHAL = { 0x00000003, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+static void *g_wvOptionsFTM = NULL;
+
+static HRESULT shell_options_ftm(void) {
+    if (!g_wvOptionsFTM) {
+        HRESULT hr = CoCreateFreeThreadedMarshaler(NULL, (IUnknown **)&g_wvOptionsFTM);
+        if (FAILED(hr)) return hr;
+    }
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_options_query(WvOptions *self, const IID *riid, void **out) {
+    void **vt;
+    HRESULT (__stdcall *qi)(void *, const IID *, void **);
+    if (!out) return E_POINTER;
+    if (iid_equal(riid, &ELIT_IID_IUNKNOWN) || iid_equal(riid, &ELIT_IID_WV2OPTIONS)) {
+        *out = self;
+        return S_OK;
+    }
+    if (iid_equal(riid, &ELIT_IID_IMARSHAL) && shell_options_ftm() == S_OK && g_wvOptionsFTM) {
+        vt = *(void ***)g_wvOptionsFTM;
+        qi = (HRESULT (__stdcall *)(void *, const IID *, void **))vt[0];
+        return qi(g_wvOptionsFTM, riid, out);
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG __stdcall shell_options_addref(WvOptions *self) { (void)self; return 1; }
+static ULONG __stdcall shell_options_release(WvOptions *self) { (void)self; return 1; }
+
+static HRESULT __stdcall shell_options_get_args(WvOptions *self, wchar_t **value) {
+    int count;
+    wchar_t *wide;
+    (void)self;
+    if (!value) return E_POINTER;
+    *value = NULL;
+    if (!WV2_BROWSER_ARGS[0]) {
+        return S_OK;
+    }
+    count = MultiByteToWideChar(CP_UTF8, 0, WV2_BROWSER_ARGS, -1, NULL, 0);
+    wide = (wchar_t *)CoTaskMemAlloc((SIZE_T)count * sizeof(WCHAR));
+    if (!wide) return E_OUTOFMEMORY;
+    MultiByteToWideChar(CP_UTF8, 0, WV2_BROWSER_ARGS, -1, wide, count);
+    *value = wide;
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_options_put_args(WvOptions *self, const wchar_t *value) {
+    (void)self;
+    (void)value;
+    return S_OK; /* accepted; arguments stay fixed for this process */
+}
+
+static HRESULT __stdcall shell_options_get_language(WvOptions *self, wchar_t **value) {
+    (void)self;
+    if (!value) return E_POINTER;
+    *value = shell_co_string(L"");
+    return *value ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT __stdcall shell_options_put_language(WvOptions *self, const wchar_t *value) {
+    (void)self;
+    (void)value;
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_options_get_target_version(WvOptions *self, wchar_t **value) {
+    static wchar_t *cached = NULL;
+    (void)self;
+    if (!value) return E_POINTER;
+    if (!cached && g_wvLoaderModule) {
+        GetAvailableVersionFn getVersion = (GetAvailableVersionFn)(void (*)(void))GetProcAddress(
+            g_wvLoaderModule, "GetAvailableCoreWebView2BrowserVersionString");
+        wchar_t *installed = NULL;
+        if (getVersion && getVersion(NULL, &installed) == S_OK && installed) {
+            cached = shell_co_string(installed);
+            CoTaskMemFree(installed);
+        }
+    }
+    if (cached) {
+        *value = shell_co_string(cached);
+        return *value ? S_OK : E_OUTOFMEMORY;
+    }
+    *value = shell_co_string(L"");
+    return *value ? S_OK : E_OUTOFMEMORY;
+}
+
+static HRESULT __stdcall shell_options_put_target_version(WvOptions *self, const wchar_t *value) {
+    (void)self;
+    (void)value;
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_options_get_sso(WvOptions *self, int32_t *value) {
+    (void)self;
+    if (!value) return E_POINTER;
+    *value = 0;
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_options_put_sso(WvOptions *self, int32_t value) {
+    (void)self;
+    (void)value;
+    return S_OK;
+}
+
+static Wv2OptionsVtbl g_wvOptionsVtbl = {
+    (void *)&shell_options_query, (void *)&shell_options_addref, (void *)&shell_options_release,
+    (void *)&shell_options_get_args, (void *)&shell_options_put_args,
+    (void *)&shell_options_get_language, (void *)&shell_options_put_language,
+    (void *)&shell_options_get_target_version, (void *)&shell_options_put_target_version,
+    (void *)&shell_options_get_sso, (void *)&shell_options_put_sso
+};
+static WvOptions g_wvOptions = { (Wv2OptionsVtbl *)&g_wvOptionsVtbl };
+
+typedef HRESULT (__stdcall *CreateEnvWithOptionsFn)(const wchar_t *, const wchar_t *, void *, void *);
+
+/* The webview shell owns its window/state separately from the win_* renderer. */
+static HWND g_wvHwnd = NULL;
+static int g_wvWidth = 0;
+static int g_wvHeight = 0;
+static int g_wvReady = 0;
+static int g_wvShouldClose = 0;
+static void *g_wv2 = NULL;
+static void *g_wv2Ctrl = NULL;
+static wchar_t *g_wvPendingUrl = NULL;
+static wchar_t *g_wvPendingHtml = NULL;
+static wchar_t *g_wvInitScript = NULL;
+static char g_wvLoaderPath[MAX_PATH] = "";
+static char g_wvMessages[64][4096];
+static int g_wvMsgHead = 0;
+static int g_wvMsgCount = 0;
+
+static const IID ELIT_IID_WV2ENV_HANDLER = { 0x4e8a3389, 0xc9d8, 0x4bd2, { 0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d } };
+static const IID ELIT_IID_WV2CTRL_HANDLER = { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c } };
+static const IID ELIT_IID_WV2WEBMSG_HANDLER = { 0x57213f19, 0x00e6, 0x49fa, { 0x8e, 0x07, 0x89, 0x8e, 0xa0, 0x1e, 0xcb, 0xd2 } };
+
+/* Forward declarations: the env handler starts the controller request and the
+   ctrl handler registers the web-message handler. */
+static WvHandler g_wvCtrlHandler;
+static WvHandler g_wvMsgHandler;
+
+static void shell_store_message(const char *utf8) {
+    int slot;
+    if (g_wvMsgCount >= 64) return;
+    slot = (g_wvMsgHead + g_wvMsgCount) % 64;
+    strncpy(g_wvMessages[slot], utf8, 4095); /* NUL-guarded below */
+    g_wvMessages[slot][4095] = 0;
+    g_wvMsgCount += 1;
+}
+
+/* Process-lifetime singleton handlers: addref/release are no-ops. QueryInterface
+   accepts IUnknown and the specific completed/event handler IIDs the WebView2
+   runtime asks for. */
+static HRESULT __stdcall shell_handler_query(WvHandler *self, const IID *riid, void **out) {
+    if (!out) return E_POINTER;
+    if (iid_equal(riid, &ELIT_IID_IUNKNOWN) ||
+        iid_equal(riid, &ELIT_IID_WV2ENV_HANDLER) ||
+        iid_equal(riid, &ELIT_IID_WV2CTRL_HANDLER) ||
+        iid_equal(riid, &ELIT_IID_WV2WEBMSG_HANDLER)) {
+        *out = self;
+        return S_OK;
+    }
+    *out = NULL;
+    return E_NOINTERFACE;
+}
+
+static ULONG __stdcall shell_handler_addref(WvHandler *self) { (void)self; return 1; }
+static ULONG __stdcall shell_handler_release(WvHandler *self) { (void)self; return 1; }
+
+static HRESULT __stdcall shell_env_handler_invoke(WvHandler *self, HRESULT result, void *environment) {
+    Wv2EnvVtbl *vt;
+    (void)self;
+    if (FAILED(result) || !environment) {
+        g_wvShouldClose = 1;
+        return S_OK;
+    }
+    vt = *(Wv2EnvVtbl **)environment;
+    vt->CreateCoreWebView2Controller(environment, g_wvHwnd, (void *)&g_wvCtrlHandler);
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_ctrl_handler_invoke(WvHandler *self, HRESULT result, void *controller) {
+    Wv2CtrlVtbl *vt;
+    RECT bounds;
+    void *webview = NULL;
+    Wv2Vtbl *wv;
+    (void)self;
+    if (FAILED(result) || !controller) {
+        g_wvShouldClose = 1;
+        return S_OK;
+    }
+    g_wv2Ctrl = controller;
+    vt = *(Wv2CtrlVtbl **)controller;
+    bounds.left = 0;
+    bounds.top = 0;
+    bounds.right = g_wvWidth;
+    bounds.bottom = g_wvHeight;
+    vt->put_Bounds(controller, bounds);
+    vt->put_IsVisible(controller, 1);
+    if (vt->get_CoreWebView2(controller, &webview) == S_OK && webview) {
+        g_wv2 = webview;
+        wv = *(Wv2Vtbl **)webview;
+        if (g_wvInitScript) {
+            wv->AddScriptToExecuteOnDocumentCreated(webview, g_wvInitScript, NULL);
+        }
+        wv->add_WebMessageReceived(webview, (void *)&g_wvMsgHandler, NULL);
+        if (g_wvPendingHtml) {
+            wv->NavigateToString(webview, g_wvPendingHtml);
+            HeapFree(GetProcessHeap(), 0, g_wvPendingHtml);
+            g_wvPendingHtml = NULL;
+        } else if (g_wvPendingUrl) {
+            wv->Navigate(webview, g_wvPendingUrl);
+            HeapFree(GetProcessHeap(), 0, g_wvPendingUrl);
+            g_wvPendingUrl = NULL;
+        }
+        g_wvReady = 1;
+    }
+    return S_OK;
+}
+
+static HRESULT __stdcall shell_webmsg_invoke(WvHandler *self, void *sender, void *args) {
+    Wv2ArgsVtbl *vt;
+    wchar_t *raw = NULL;
+    (void)self;
+    (void)sender;
+    vt = *(Wv2ArgsVtbl **)args;
+    if (vt->get_WebMessageAsJson(args, &raw) == S_OK && raw) {
+        int len = WideCharToMultiByte(CP_UTF8, 0, raw, -1, NULL, 0, NULL, NULL);
+        if (len > 0) {
+            char *utf8 = (char *)HeapAlloc(GetProcessHeap(), 0, (SIZE_T)len);
+            if (utf8) {
+                WideCharToMultiByte(CP_UTF8, 0, raw, -1, utf8, len, NULL, NULL);
+                shell_store_message(utf8);
+                HeapFree(GetProcessHeap(), 0, utf8);
+            }
+        }
+        CoTaskMemFree(raw);
+    }
+    return S_OK;
+}
+
+/* handler vtables (static singletons) */
+static Wv2HandlerVtbl g_wvEnvHandlerVtbl = {
+    (void *)&shell_handler_query, (void *)&shell_handler_addref, (void *)&shell_handler_release,
+    (void *)&shell_env_handler_invoke
+};
+static Wv2HandlerVtbl g_wvCtrlHandlerVtbl = {
+    (void *)&shell_handler_query, (void *)&shell_handler_addref, (void *)&shell_handler_release,
+    (void *)&shell_ctrl_handler_invoke
+};
+static Wv2HandlerVtbl g_wvMsgHandlerVtbl = {
+    (void *)&shell_handler_query, (void *)&shell_handler_addref, (void *)&shell_handler_release,
+    (void *)&shell_webmsg_invoke
+};
+static WvHandler g_wvEnvHandler = { (Wv2HandlerVtbl *)&g_wvEnvHandlerVtbl };
+static WvHandler g_wvCtrlHandler = { (Wv2HandlerVtbl *)&g_wvCtrlHandlerVtbl };
+static WvHandler g_wvMsgHandler = { (Wv2HandlerVtbl *)&g_wvMsgHandlerVtbl };
+
+static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_CLOSE:
+            g_wvShouldClose = 1;
+            return 0;
+        case WM_DESTROY:
+            g_wvShouldClose = 1;
+            PostQuitMessage(0);
+            return 0;
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_SIZE:
+            if (wp != SIZE_MINIMIZED && g_wv2Ctrl) {
+                Wv2CtrlVtbl *vt = *(Wv2CtrlVtbl **)g_wv2Ctrl;
+                RECT bounds;
+                bounds.left = 0;
+                bounds.top = 0;
+                bounds.right = LOWORD(lp);
+                bounds.bottom = HIWORD(lp);
+                vt->put_Bounds(g_wv2Ctrl, bounds);
+            }
+            return 0;
+        default:
+            return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+}
+
+static HMODULE shell_try_loader_dir(const wchar_t *dir) {
+    static const wchar_t *formats[] = {
+        L"%s\\WebView2Loader.dll",
+        L"%s\\webview2\\build\\native\\arm64\\WebView2Loader.dll",
+        L"%s\\webview2\\build\\native\\x64\\WebView2Loader.dll",
+        NULL
+    };
+    int c;
+    for (c = 0; formats[c]; c++) {
+        wchar_t path[MAX_PATH * 2];
+        HMODULE loaded;
+        wsprintfW(path, formats[c], dir);
+        loaded = LoadLibraryW(path);
+        if (loaded) return loaded;
+    }
+    return NULL;
+}
+
+static HMODULE shell_load_webview2_loader(void) {
+    HMODULE self = NULL;
+    /* explicit override from webview_set_loader */
+    if (g_wvLoaderPath[0]) {
+        WCHAR *wide = NULL;
+        HMODULE loaded = NULL;
+        if (utf8_to_utf16(g_wvLoaderPath, &wide) > 0) {
+            loaded = LoadLibraryW(wide);
+            HeapFree(GetProcessHeap(), 0, wide);
+        }
+        if (loaded) return loaded;
+    }
+    /* locate this shim DLL and walk up from its directory: the auto-prepared
+       shim lives under <sources>/.dev-cache/native/, packaged copies sit beside
+       the app — both keep the WebView2 SDK layout within a few parent levels */
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCWSTR)&shell_load_webview2_loader, &self)) {
+        WCHAR selfPath[MAX_PATH];
+        if (GetModuleFileNameW(self, selfPath, MAX_PATH) > 0) {
+            DWORD i;
+            int depth = 0;
+            for (i = lstrlenW(selfPath); i > 0 && depth < 8; i--) {
+                if (selfPath[i - 1] == L'\\' || selfPath[i - 1] == L'/') {
+                    HMODULE loaded;
+                    selfPath[i - 1] = 0;
+                    loaded = shell_try_loader_dir(selfPath);
+                    if (loaded) return loaded;
+                    depth += 1;
+                }
+            }
+        }
+    }
+    return LoadLibraryW(L"WebView2Loader.dll");
+}
+
+DEVLANG_API void webview_set_loader(const char *path) {
+    if (path && path[0]) {
+        strncpy(g_wvLoaderPath, path, MAX_PATH - 1); /* NUL-guarded below */
+        g_wvLoaderPath[MAX_PATH - 1] = 0;
+    }
+}
+
+DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, const char *url) {
+    WNDCLASSEXW wc;
+    RECT rect;
+    WCHAR *titleW = NULL;
+    int titleChars;
+    HMODULE loader;
+    CreateEnvWithOptionsFn createEnv;
+    wchar_t userData[MAX_PATH + 32];
+    HRESULT hrInit;
+
+    /* WebView2 requires COM on the creating thread; DevLang does not
+       initialize it for us (CO_E_NOTINITIALIZED otherwise). */
+    hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
+        return 0;
+    }
+
+    if (g_wvHwnd) {
+        /* repeated createWindow: the shell owns one window — apply the title */
+        if (title && title[0]) {
+            titleChars = utf8_to_utf16(title, &titleW);
+            if (titleChars > 0) {
+                SetWindowTextW(g_wvHwnd, titleW);
+                HeapFree(GetProcessHeap(), 0, titleW);
+            }
+        }
+        return 1;
+    }
+
+    ZeroMemory(&wc, sizeof(wc));
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_HREDRAW | CS_VREDRAW;
+    wc.lpfnWndProc = shell_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
+    wc.lpszClassName = L"ElitDesktopShell";
+    if (!RegisterClassExW(&wc)) return 0;
+
+    rect.left = 0;
+    rect.top = 0;
+    rect.right = w;
+    rect.bottom = h;
+    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+
+    titleChars = utf8_to_utf16(title ? title : "", &titleW);
+    if (titleChars <= 0) return 0;
+
+    g_wvHwnd = CreateWindowExW(0, wc.lpszClassName, titleW,
+        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        rect.right - rect.left, rect.bottom - rect.top,
+        NULL, NULL, wc.hInstance, NULL);
+    HeapFree(GetProcessHeap(), 0, titleW);
+    if (!g_wvHwnd) return 0;
+
+    g_wvWidth = w;
+    g_wvHeight = h;
+    if (url && url[0]) {
+        WCHAR *urlW = NULL;
+        if (utf8_to_utf16(url, &urlW) > 0) {
+            g_wvPendingUrl = urlW;
+        }
+    }
+    ShowWindow(g_wvHwnd, SW_SHOW);
+
+    loader = shell_load_webview2_loader();
+    g_wvLoaderModule = loader;
+    createEnv = loader
+        ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
+        : NULL;
+    if (!createEnv) {
+        g_wvShouldClose = 1;
+        return 1;
+    }
+
+    {
+        wchar_t base[MAX_PATH + 32];
+        ExpandEnvironmentStringsW(L"%LOCALAPPDATA%\\elit-webview2", base, MAX_PATH + 32);
+        wsprintfW(userData, L"%s-%lu", base, (unsigned long)GetTickCount());
+    }
+    CreateDirectoryW(userData, NULL);
+
+    createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, userData, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
+    return 1;
+}
+
+DEVLANG_API int32_t webview_ready(void) { return g_wvReady ? 1 : 0; }
+DEVLANG_API int32_t webview_should_close(void) { return g_wvShouldClose ? 1 : 0; }
+DEVLANG_API int32_t webview_width(void) { return g_wvWidth; }
+DEVLANG_API int32_t webview_height(void) { return g_wvHeight; }
+
+DEVLANG_API void webview_pump(void) {
+    MSG msg;
+    while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            g_wvShouldClose = 1;
+            return;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+
+    Sleep(8);
+}
+
+DEVLANG_API void webview_navigate(const char *url) {
+    WCHAR *wide = NULL;
+    Wv2Vtbl *wv;
+    if (utf8_to_utf16(url ? url : "", &wide) <= 0) return;
+    if (g_wvPendingUrl) HeapFree(GetProcessHeap(), 0, g_wvPendingUrl);
+    g_wvPendingUrl = wide;
+    if (g_wvPendingHtml) {
+        /* the newest request wins */
+        HeapFree(GetProcessHeap(), 0, g_wvPendingHtml);
+        g_wvPendingHtml = NULL;
+    }
+    if (g_wv2) {
+        wv = *(Wv2Vtbl **)g_wv2;
+        wv->Navigate(g_wv2, g_wvPendingUrl);
+        HeapFree(GetProcessHeap(), 0, g_wvPendingUrl);
+        g_wvPendingUrl = NULL;
+    }
+}
+
+DEVLANG_API void webview_load_html(const char *html) {
+    WCHAR *wide = NULL;
+    Wv2Vtbl *wv;
+    if (utf8_to_utf16(html ? html : "", &wide) <= 0) return;
+    if (g_wvPendingHtml) HeapFree(GetProcessHeap(), 0, g_wvPendingHtml);
+    g_wvPendingHtml = wide;
+    if (g_wvPendingUrl) {
+        /* the newest request wins */
+        HeapFree(GetProcessHeap(), 0, g_wvPendingUrl);
+        g_wvPendingUrl = NULL;
+    }
+    if (g_wv2) {
+        wv = *(Wv2Vtbl **)g_wv2;
+        wv->NavigateToString(g_wv2, g_wvPendingHtml);
+        HeapFree(GetProcessHeap(), 0, g_wvPendingHtml);
+        g_wvPendingHtml = NULL;
+    }
+}
+
+DEVLANG_API void webview_init_script(const char *script) {
+    WCHAR *wide = NULL;
+    Wv2Vtbl *wv;
+    if (utf8_to_utf16(script ? script : "", &wide) <= 0) return;
+    if (g_wvInitScript) HeapFree(GetProcessHeap(), 0, g_wvInitScript);
+    g_wvInitScript = wide;
+    if (g_wv2) {
+        wv = *(Wv2Vtbl **)g_wv2;
+        wv->AddScriptToExecuteOnDocumentCreated(g_wv2, g_wvInitScript, NULL);
+    }
+}
+
+DEVLANG_API void webview_resize(int32_t w, int32_t h) {
+    Wv2CtrlVtbl *vt;
+    RECT bounds;
+    g_wvWidth = w;
+    g_wvHeight = h;
+    if (!g_wv2Ctrl) return;
+    vt = *(Wv2CtrlVtbl **)g_wv2Ctrl;
+    bounds.left = 0;
+    bounds.top = 0;
+    bounds.right = w;
+    bounds.bottom = h;
+    vt->put_Bounds(g_wv2Ctrl, bounds);
+}
+
+DEVLANG_API void webview_set_title(const char *title) {
+    WCHAR *wide = NULL;
+    int chars = utf8_to_utf16(title ? title : "", &wide);
+    if (chars > 0 && g_wvHwnd) {
+        SetWindowTextW(g_wvHwnd, wide);
+    }
+    if (wide) HeapFree(GetProcessHeap(), 0, wide);
+}
+
+DEVLANG_API void webview_eval(const char *js) {
+    Wv2Vtbl *wv;
+    WCHAR *wide = NULL;
+    if (!g_wv2) return;
+    if (utf8_to_utf16(js ? js : "", &wide) <= 0) return;
+    wv = *(Wv2Vtbl **)g_wv2;
+    wv->ExecuteScript(g_wv2, wide, NULL);
+    HeapFree(GetProcessHeap(), 0, wide);
+}
+
+DEVLANG_API void webview_post(const char *json) {
+    Wv2Vtbl *wv;
+    WCHAR *wide = NULL;
+    if (!g_wv2) return;
+    if (utf8_to_utf16(json ? json : "", &wide) <= 0) return;
+    wv = *(Wv2Vtbl **)g_wv2;
+    wv->PostWebMessageAsJson(g_wv2, wide);
+    HeapFree(GetProcessHeap(), 0, wide);
+}
+
+DEVLANG_API const char *webview_pop_message(void) {
+    static char out[4096];
+    if (g_wvMsgCount == 0) return "";
+    strncpy(out, g_wvMessages[g_wvMsgHead], 4095); /* NUL-guarded below */
+    out[4095] = 0;
+    g_wvMsgHead = (g_wvMsgHead + 1) % 64;
+    g_wvMsgCount -= 1;
+    return out;
+}
+
+DEVLANG_API void webview_destroy(void) {
+    if (g_wvHwnd) {
+        DestroyWindow(g_wvHwnd);
+        g_wvHwnd = NULL;
+    }
+    g_wvShouldClose = 1;
+}

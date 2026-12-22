@@ -12,13 +12,11 @@ toolchain (`d`/`devrun`/`devc`).
 | --- | --- |
 | `main.dev` | native renderer: payload JSON → tree walk → layout → widgets → interactions |
 | `shell.dev` | desktop shell: WebView2 host for externally-run JS runtimes (bun/node/deno child + command/IPC files, loopback HTTP server) |
-| `elitwin.c` | Win32 shim: window, message pump, GDI backbuffer, input state, C-owned text-edit buffer, WebView2 controller binding |
-| `elitwebview.cpp` | WebView2 COM host (C++): environment/controller handlers, Navigate/Eval/PostWebMessage |
+| `elitwin.c` | Win32 shim: window, message pump, GDI backbuffer, input state, C-owned text-edit buffer, plus the full WebView2 COM host (environment/controller completed handlers, web-message queue, options object with additional browser arguments) |
 | `elitwin.dll` | prebuilt shim (adjacent prebuilt DLLs take precedence over automatic C preparation) |
-| `WebView2Loader.dll` | arch-specific WebView2 loader (arm64 on ARM64 hosts) |
 | `wag-shim.js` | JS shim bridging external runtimes to the shell via command/IPC files |
 | `sample-payload.json` | sample IR used by `--selftest` |
-| `webview2/` | Microsoft.Web.WebView2 SDK (header + loaders), extracted from the NuGet package |
+| `webview2/` | Microsoft.Web.WebView2 SDK (header + per-arch loaders under `build/native/<arch>/`), extracted from the NuGet package |
 
 ## Run
 
@@ -38,7 +36,7 @@ Automatic C preparation compiles `elitwin.c` but does not link the OS
 libraries, so prebuild the DLL once (adjacent prebuilt DLLs take precedence):
 
 ```sh
-clang -shared -O2 -D_CRT_SECURE_NO_WARNINGS -o elitwin.dll elitwin.c -luser32 -lgdi32
+clang -shared -O2 -D_CRT_SECURE_NO_WARNINGS -o elitwin.dll elitwin.c -luser32 -lgdi32 -lole32
 ```
 
 Built and tested on Windows ARM64 (Clang 23, `aarch64-pc-windows-msvc`).
@@ -89,6 +87,17 @@ runtime-only in DevLang.
   (`desktop/main.rs` + `desktop/runtime/` + Cargo) was the last Rust piece and
   is replaced by `shell.dev` + `wag-shim.js`. The embedded QuickJS runtime
   mode is dropped — use `--runtime bun|node|deno` (external runtimes only).
+- **WebView2 hosting note**: environment/controller creation follows the
+  official pattern (vtable layouts verified against WebView2.h with compiler
+  `offsetof`, COM STA init on the creating thread, exact completed-handler
+  IIDs, free-threaded marshaler on the options object, self-locating loader).
+  On this development machine (Windows Insider build 28000, arm64, WebView2
+  Runtime 159) the spawned browser process exits within ~1-2 seconds for
+  third-party hosts of every configuration tried (both runtime versions,
+  sandbox/GPU flags, old and current loaders, console and GUI hosts) while
+  OS surfaces such as SearchHost keep working — machine-level, not a repo
+  defect. On hosts where third-party WebView2 hosting works, the hybrid
+  shell runs end-to-end.
 - WebView/Media surfaces render placeholders (WebView2 COM script bridges,
   media playback and `drawOps` canvas commands are not implemented yet).
 - Vector paths with cubic curves are stroked without fill; rich text

@@ -11,8 +11,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const commandsFile = process.env.ELIT_WAG_COMMANDS_FILE;
-const ipcFile = process.env.ELIT_WAG_IPC_FILE;
+const commandsFile = process.argv[2];
+const ipcFile = process.argv[3];
 const tempDir = require('node:os').tmpdir();
 
 const __wag = (obj) => {

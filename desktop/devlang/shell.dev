@@ -1,13 +1,12 @@
 // elit-desktop shell (DevLang) — WebView2 host for externally-run JS runtimes.
 //
-// Replaces desktop/main.rs + desktop/window.rs + desktop/runtime/ (the Rust
-// hybrid shell). The user JS runs in an external runtime (bun/node/deno)
-// spawned via std/child_process; the wag-shim.js bridge talks to this shell
-// through command/IPC files, and the webview renders the loopback HTTP server
-// the child starts (createWindowServer → proxy_port).
+// Replaces the Rust hybrid shell. The user JS runs in an external runtime
+// (bun/node/deno) spawned via std/child_process; the wag-shim.js bridge talks
+// to this shell through command/IPC files, and the webview renders either the
+// loopback HTTP server the child starts (createWindowServer → proxy_port) or
+// HTML handed over via createWindow({ html }).
 //
-//   d desktop/devlang/shell.dev --runtime bun app.js
-//   d bundle desktop/devlang/shell.dev -o elit-desktop.exe   # + elit-desktop.js beside it
+//   d desktop/devlang/shell.dev -- --runtime bun app.js
 //
 // Runtime: source-runtime only (std/child_process poll-based spawn).
 
@@ -17,8 +16,8 @@ use "std/strings"
 use "std/cli"
 use "std/math"
 use "std/random"
-use "std/time"
 use "std/child_process"
+use "std/process"
 
 extern fn webview_create(title: str, w: i32, h: i32, url: str): i32
 extern fn webview_ready(): i32
@@ -30,28 +29,20 @@ extern fn webview_eval(code: str): void
 extern fn webview_post(json: str): void
 extern fn webview_pop_message(): str
 extern fn webview_set_title(title: str): void
-extern fn webview_width(): i32
-extern fn webview_height(): i32
+extern fn webview_load_html(html: str): void
+extern fn webview_init_script(script: str): void
 extern fn webview_destroy(): void
 extern fn win_key_pressed(vk: i32): i32
-extern fn win_edit_enter(): i32
-extern fn win_edit_text(): str
-extern fn win_edit_end(): void
-extern fn win_edit_begin(text: str): void
 
 struct App {
-    runtime str
-    script str
     commandsFile str
     ipcFile str
     baseTitle str
     lastCommandOffset f64
-    title str
 }
 
 struct Applied { app App; quit bool }
 
-/** Apply one __WAG__ command (parity of the Rust WindowCommand match). */
 // ---------- missing-key-safe JSON helpers ----------
 
 fn member_str(obj: json.Value, key: str, fallback: str): str {
@@ -101,20 +92,47 @@ fn member_json_or_null(obj: json.Value, key: str): json.Value {
     return json.null_value()
 }
 
-fn member_json_array(obj: json.Value, key: str): json.Value {
-    let value = member_json_or_null(obj, key)
-    if json.kind(value) == "array" {
-        return value
-    }
-    return json.array()
-}
-
 fn choose_str(cond: bool, a: str, b: str): str {
     if cond {
         return a
     }
     return b
 }
+
+/** Resolve a path relative to the directory of this entry file. */
+fn entry_dir(): str {
+    let entry = process.argv()[1]
+    let size = strings.len(entry) as i64
+    let slash: i64 = 0
+    let i: i64 = size
+    while i > 0 {
+        let byte = entry[(i - 1) as i32]
+        if byte == 47 || byte == 92 {
+            slash = i
+            break
+        }
+        i -= 1
+    }
+    let dir = strings.substring(entry, 0, slash)
+    if strings.startsWith(dir, "\\\\?\\") {
+        return strings.substring(dir, 4, strings.len(dir) as i64)
+    }
+    return dir
+}
+
+fn abs_path(path: str): str {
+    if strings.len(path) > 1 && path[1] as i64 == 58 {
+        /* drive-letter path (second byte is ':') */
+        return path
+    }
+    if strings.startsWith(path, "/") {
+        return path
+    }
+    return entry_dir() + "/" + path
+}
+
+// ---------- window command dispatch (child __WAG__ → shell) ----------
+
 
 fn apply_command(app: App, line: str): Applied {
     unsafe {
@@ -123,19 +141,21 @@ fn apply_command(app: App, line: str): Applied {
     let opts = member_obj(message, "opts")
 
     if cmd == "createWindow" {
+        /* Expose the webview IPC bridge before the page posts desktop:ready. */
+        webview_init_script("window.ipc = window.chrome && window.chrome.webview ? window.chrome.webview : undefined; if (window.ipc) { window.ipc.postMessage(JSON.stringify({shellInit: true})); }")
         let title = member_str(opts, "title", app.baseTitle)
         let width = member_num(opts, "width", 900.0)
         let height = member_num(opts, "height", 600.0)
-        let next = json.set(app, "title", title)
+        let next = App(app.commandsFile, app.ipcFile, title, app.lastCommandOffset)
         webview_create(title, width as i32, height as i32, "")
+        webview_resize(width as i32, height as i32)
         let port = member_num(opts, "proxy_port", -1.0)
         if port >= 0 {
             webview_navigate("http://127.0.0.1:${port as i64}/")
         } else if json.has(opts, "url") {
             webview_navigate(member_str(opts, "url", ""))
         } else if json.has(opts, "html") {
-            let html = json.stringify(member_str(opts, "html", ""))
-            webview_eval("document.open(); document.write(${html}); document.close();")
+            webview_load_html(member_str(opts, "html", ""))
         }
         return Applied(next, false)
     }
@@ -145,16 +165,16 @@ fn apply_command(app: App, line: str): Applied {
     }
     if cmd == "setTitle" {
         let title = member_str(message, "title", "")
-        let next = json.set(app, "title", title)
+        let next = App(app.commandsFile, app.ipcFile, title, app.lastCommandOffset)
         webview_set_title(title)
         return Applied(next, false)
     }
     if cmd == "quit" {
         return Applied(app, true)
     }
-    // minimize/maximize/unmaximize/drag/setPosition/setSize/setAlwaysOnTop
-    // need native window-control externs; the DevLang shell window has a
-    // standard OS chrome, so these are accepted and ignored.
+    /* minimize/maximize/unmaximize/drag/setPosition/setSize/setAlwaysOnTop
+       apply to the OS chrome window, which the WebView2 shell always shows
+       with standard decorations — accepted and ignored. */
     return Applied(app, false)
     }
 }
@@ -173,7 +193,7 @@ fn drain_commands(app: App): Applied {
     if size <= offset {
         return Applied(app, false)
     }
-    let chunk = strings.substring(text, offset as i32, size as i32)
+    let chunk = strings.substring(text, offset as i64, size as i64)
     let current = app
     let quit = false
     let lines = split_lines(chunk)
@@ -191,20 +211,8 @@ fn drain_commands(app: App): Applied {
         }
         i += 1
     }
-    let next = json.set(current, "lastCommandOffset", size)
+    let next = App(current.commandsFile, current.ipcFile, current.baseTitle, size)
     return Applied(next, quit)
-}
-
-/** Child processes need real Windows paths; resolve relative repo paths. */
-fn abs_path(path: str): str {
-    if strings.len(path) > 1 && path[1] as i64 == 58 {
-        /* drive-letter path (second byte is ':') */
-        return path
-    }
-    if strings.startsWith(path, "/") {
-        return path
-    }
-    return "C:/Users/ondev/Projects/elit/" + path
 }
 
 /** Split text into lines (JSON array of strings). */
@@ -240,9 +248,12 @@ fn forward_webview_messages(app: App): App {
     }
 }
 
+// ---------- main ----------
+
 fn main(): i32 {
+    unsafe {
     let args = cli.args()
-    let runtime = "node"
+    let runtime = "quickjs"
     let script = ""
     let count = args.len() as i64
     let i: i64 = 0
@@ -259,37 +270,44 @@ fn main(): i32 {
         i += 1
     }
     if script == "" {
-        return fail_with("Error: no script file specified.")
+        print("Error: no script file specified.")
+        return 1
     }
     if !fs.existsSync(script) {
-        return fail_with("Error: '" + script + "' not found.")
+        print("Error: '" + script + "' not found.")
+        return 1
     }
 
-    let stamp = random.int(100000, 999999)
+    /* quickjs (the Rust-embedded engine) has no DevLang equivalent; external
+       runtimes fall through by name. */
+    let mapped = choose_str(runtime == "quickjs", "node", runtime)
+
+    let stamp = math.floor(random.float() * 899999.0) + 100000.0
     let commandsFile = "elit-wag-commands-${stamp}.jsonl"
     let ipcFile = "elit-wag-ipc-${stamp}.jsonl"
 
-    let runtimeExe = choose_str(runtime == "nodejs", "node", runtime)
-    let shimTarget = abs_path("desktop/devlang/wag-shim-devlang.js")
-    let shimSource = abs_path("desktop/devlang/wag-shim.js")
+    /* Stage the shim beside the entry so the child gets a real path. */
+    let shimTarget = abs_path("wag-shim-devlang.cjs")
+    let shimSource = abs_path("wag-shim.js")
     if !fs.existsSync(shimSource) {
-        shimSource = abs_path("wag-shim.js")
-    }
-    if !fs.existsSync(shimSource) {
-        return fail_with("Error: wag-shim.js not found (expected desktop/devlang/wag-shim.js)")
+        print("Error: wag-shim.js not found (expected " + shimSource + ")")
+        return 1
     }
     fs.writeFileSync(shimTarget, fs.readFileSync(shimSource, "utf8"))
 
-    let spawnArgs: Vec<str> = ["--require", shimTarget, abs_path(script)].toVec()
+    let spawnArgs: Vec<str> = ["--require", shimTarget, script, commandsFile, ipcFile].toVec()
 
-    let child = child_process.spawn(runtimeExe, spawnArgs, child_process.options())
+    let child = child_process.spawn(mapped, spawnArgs, child_process.options())
     if child.pid() == 0 {
-        return fail_with("Error: failed to spawn '" + runtimeExe + "'. Is it installed?")
+        print("Error: failed to spawn '" + mapped + "'. Is it installed?")
+        return 1
     }
 
-    let app = App(runtime, script, commandsFile, ipcFile, "Elit", 0.0, "Elit")
+    webview_create("Elit desktop", 900, 600, "")
+    webview_init_script("window.ipc = window.chrome && window.chrome.webview ? window.chrome.webview : undefined; if (window.ipc) { window.ipc.postMessage(JSON.stringify({shellInit: true})); }")
 
-    unsafe {
+    let app = App(commandsFile, ipcFile, "Elit desktop", 0.0)
+
     let quit = false
     while webview_should_close() == 0 {
         webview_pump()
@@ -302,7 +320,7 @@ fn main(): i32 {
 
         app = forward_webview_messages(app)
 
-        if win_key_pressed(27) == 1 && webview_ready() == 0 {
+        if win_key_pressed(27) == 1 {
             quit = true
         }
         if quit {
@@ -316,11 +334,6 @@ fn main(): i32 {
     webview_destroy()
     return 0
     }
-}
-
-fn fail_with(message: str): i32 {
-    print(message)
-    return 1
 }
 
 main()
