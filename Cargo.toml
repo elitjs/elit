@@ -4,10 +4,6 @@ version = "3.7.1"
 edition = "2021"
 build = "desktop/build.rs"
 
-[lib]
-name = "elit_desktop"
-path = "desktop/lib.rs"
-
 [[bin]]
 name = "elit-desktop"
 path = "desktop/main.rs"
