@@ -36,6 +36,7 @@ For native desktop mode, install Cargo.
 | `@elitjs/build` | Programmatic bundling (`build`) |
 | `@elitjs/desktop` | Native desktop window APIs |
 | `@elitjs/function-store` | File-backed TypeScript function store with sandboxed execution |
+| `@elitjs/certificate` | Self-signed X.509 certificate generation (`selfsigned`-compatible) |
 | `@elitjs/test` | Test runner |
 
 Lower-level adapters: `@elitjs/http`, `@elitjs/https`, `@elitjs/ws`, `@elitjs/wss`, `@elitjs/fs`, `@elitjs/path`, `@elitjs/mime-types`, `@elitjs/chokidar`, `@elitjs/runtime`.

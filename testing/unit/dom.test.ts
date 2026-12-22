@@ -158,53 +158,60 @@ describe('dom renderer elit-version', () => {
     });
 });
 
-// Characterization tests for snapshotProps: the prev-props snapshot is a ONE-LEVEL shallow
-// clone. These tests pin that contract so future changes (e.g. switching to deep clone or
-// value-equality diffing) have to update the expectations deliberately.
-describe('snapshotProps shallow-clone contract', () => {
-    it('isolates top-level key removal', () => {
+// Characterization tests for snapshotProps: storage rules per key kind —
+// `style`/`dangerouslySetInnerHTML` are shallow-cloned (callers mutate these in
+// place), `class`/`className` and generic attributes store the coerced string
+// that was applied (so the diff can compare with `===`), and event handlers /
+// booleans / other values keep the raw reference. These tests pin that contract
+// so future changes have to update the expectations deliberately.
+describe('snapshotProps contract', () => {
+    it('shallow-clones style objects so later caller mutations do not leak in', () => {
         const shared: { color: string; fontSize?: string } = { color: 'red', fontSize: '12px' };
-        const snap = snapshotProps({ 'data-style': shared });
+        const snap = snapshotProps({ style: shared });
 
         delete shared.fontSize;
 
-        // Snapshot was shallow-cloned at top level, so removing a key from the caller's
-        // object after snapshotting must NOT affect the snapshot.
-        expect((snap['data-style'] as { fontSize?: string }).fontSize).toBe('12px');
+        // Style is still shallow-cloned at the top level: removing a key from the
+        // caller's object after snapshotting must NOT affect the snapshot.
+        expect((snap['style'] as { fontSize?: string }).fontSize).toBe('12px');
     });
 
-    it('isolates top-level value reassignment', () => {
+    it('stores class/className as the coerced string that was applied', () => {
+        const classes = ['btn', 'active'];
+        const snap = snapshotProps({ class: classes });
+
+        classes.push('extra');
+
+        // The snapshot captured the joined string at snapshot time; mutating the
+        // caller's array afterwards cannot leak into it.
+        expect(snap['class']).toBe('btn active');
+    });
+
+    it('stores generic attributes as coerced strings (no live object reference)', () => {
         const shared = { color: 'red' };
         const snap = snapshotProps({ 'data-style': shared });
 
         shared.color = 'blue';
 
-        expect((snap['data-style'] as { color: string }).color).toBe('red');
+        // Generic attributes mirror what setAttribute would apply, so the snapshot
+        // holds the coerced string — later caller mutations cannot leak into it.
+        expect(snap['data-style']).toBe(String(shared));
     });
 
-    it('does NOT isolate deeply nested mutations (known shallow-clone limitation)', () => {
-        // If Elit ever introduces deeply-nested prop shapes that callers mutate in place,
-        // snapshotProps must switch to a per-key deep clone (or value-equality diffing) for
-        // those keys. This test documents the current limitation explicitly so the change
-        // shows up as a test failure rather than a silent regression.
-        type Nested = { font: { size: string } };
-        const shared: Nested = { font: { size: '12px' } };
-        const snap = snapshotProps({ 'data-nested': shared });
-
-        shared.font.size = '14px';
-
-        // Shallow clone: the nested `font` object is shared, so the mutation leaks.
-        expect((snap['data-nested'] as Nested).font.size).toBe('14px');
-    });
-
-    it('keeps Date references untouched (no silent data loss from spreading)', () => {
+    it('coerces non-string attribute values (e.g. Date) to their attribute string form', () => {
         const date = new Date(0);
         const snap = snapshotProps({ 'data-ts': date });
 
-        // Date is not a plain object — spreading would strip its internal time. The current
-        // isPlainObject guard keeps the reference, which preserves the value.
-        expect(snap['data-ts']).toBe(date);
-        expect((snap['data-ts'] as Date).getTime()).toBe(0);
+        // Generic attributes mirror setAttribute semantics: the snapshot stores the
+        // string form of the value and keeps no live reference.
+        expect(snap['data-ts']).toBe(date.toString());
+    });
+
+    it('stores event handlers by reference (identity is the diff signal)', () => {
+        const onClick = () => {};
+        const snap = snapshotProps({ onClick });
+
+        expect(snap['onClick']).toBe(onClick);
     });
 
     it('skips State values (live values are resolved at diff time, not snapshotted)', () => {

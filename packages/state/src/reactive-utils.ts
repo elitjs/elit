@@ -99,6 +99,13 @@ export const updateElementProps = (element: HTMLElement | SVGElement, props: Pro
             continue;
         }
 
+        // Diff against the previous snapshot first: when a prop is unchanged we skip
+        // every DOM read/write. This makes idempotent re-renders (the common case for
+        // reactive nodes driven by a shared state, e.g. row selection) nearly free.
+        if (prev && key in prev && propUnchanged(element, key, value, prev[key])) {
+            continue;
+        }
+
         if (key === 'class' || key === 'className') {
             const next = Array.isArray(value) ? value.join(' ') : (value || '');
             if ((element as HTMLElement).className !== next) {
@@ -151,6 +158,54 @@ export const updateElementProps = (element: HTMLElement | SVGElement, props: Pro
     }
 
     prevPropsMap.set(element, snapshotProps(props));
+};
+
+// Returns true when `value` is equivalent to the previously applied prop stored in the
+// snapshot, so the DOM does not need to be touched at all.
+const propUnchanged = (
+    element: HTMLElement | SVGElement,
+    key: string,
+    value: any,
+    oldValue: any,
+): boolean => {
+    if (value === oldValue) return true;
+    const c = key.charCodeAt(0);
+
+    if (c === 99 && (key.length < 6 || key[5] === 'N')) {
+        // class/className: snapshot stores the applied string
+        const next = Array.isArray(value) ? value.join(' ') : String(value ?? '');
+        return next === oldValue;
+    }
+    if (key === 'style') {
+        if (typeof value === 'string') return value === String(oldValue ?? '');
+        if (!value || typeof value !== 'object') return oldValue == null;
+        if (!oldValue || typeof oldValue !== 'object') return false;
+        // snapshot stores a shallow clone: per-key compare
+        for (const sk in value) if (oldValue[sk] !== value[sk]) return false;
+        for (const sk in oldValue as Record<string, unknown>) if (!(sk in value)) return false;
+        return true;
+    }
+    if (c === 111) {
+        // event handler: snapshot stores the previous reference — skip when identical
+        return value === oldValue;
+    }
+    if (isDangerouslySetInnerHTMLKey(key)) {
+        const html = value && typeof value === 'object' && '__html' in value ? String(value.__html) : '';
+        const old = oldValue && typeof oldValue === 'object' && '__html' in oldValue ? String(oldValue.__html) : '';
+        return html === old;
+    }
+    if (key === 'value' && isFormControl(element)) {
+        return String(value ?? '') === String(oldValue ?? '');
+    }
+    if (key === 'checked' && element instanceof HTMLInputElement) {
+        return Boolean(value) === Boolean(oldValue);
+    }
+    if (value == null || value === false) {
+        // removal path: unchanged only if the previous value was also empty
+        return oldValue == null || oldValue === false;
+    }
+    // generic attribute: snapshot stores the applied string
+    return String(value === true ? '' : value) === oldValue;
 };
 
 const flattenChildren = (children: Child[]): Child[] => {

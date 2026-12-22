@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-22
+
+### Added
+- **`@elitjs/certificate`** - new dependency-free package for self-signed X.509 certificate generation, a drop-in replacement for the external `selfsigned@2` dependency (same `generate(attrs, options)` API: `keySize`, `days`, `algorithm`, `extensions`, `pkcs7`, `clientCertificate`, `keyPair`; returns the same `{ private, public, cert, fingerprint }` pems). Built from scratch on `node:crypto` plus a hand-written ASN.1 DER encoder — no runtime dependencies, no `node-forge`. `@elitjs/server` now depends on it instead of `selfsigned`, which is removed from `@elitjs/server`, the root package, and the dev-cert path in `https-options.ts`.
+
+### Changed
+- **`updateElementProps` skips unchanged props; ref callbacks flush in one microtask** - the prev-props snapshot now stores the coerced string for `class`/`className` and generic attributes (style/`dangerouslySetInnerHTML` stay shallow-cloned, event handlers keep the raw reference), so idempotent re-renders (e.g. reactive nodes driven by shared state like row selection) diff against the snapshot and skip every DOM read/write when nothing changed. `snapshotProps` no longer keeps live references for generic attributes — values are stored in their attribute string form. Ref callbacks are now queued and flushed once in a microtask instead of scheduling one `setTimeout` per element (bulk renders like a 1,000-row table no longer schedule 1,000 macrotasks); delivery still happens after the render pass and before rAF-scheduled reactive updates.
+- **`@elitjs/smtp-server` rewritten from scratch, no dependencies** - the package no longer wraps the external `smtp-server` npm package; the SMTP protocol is implemented directly on `node:net`/`node:tls` (zero runtime dependencies, `smtp-server` and `@types/smtp-server` removed from the package and the root package). The public API is unchanged and stays a drop-in: the `SMTPServer` class, `createSmtpServer`/`startSmtpServer` handles, config normalization helpers, and all re-exported types keep their names and shapes. Protocol surface: EHLO/HELO, MAIL FROM with SIZE/BODY/SMTPUTF8, RCPT TO, DATA with dot-stuffing, BDAT chunking, STARTTLS, AUTH PLAIN/LOGIN/XOAUTH2, implicit TLS (`secure`), LMTP mode, enhanced status codes, PIPELINING/8BITMIME/SMTPUTF8/SIZE/DSN advertising with `hide*` options, per-command sequential processing with pipelining, idle timeouts, `maxClients` and the same reply formats as the reference implementation. Behavioral deltas (documented in the package README): no reverse DNS lookup (`clientHostname` falls back to `[ip]`/HELO name), `AUTH` is only advertised when an `onAuth` handler is configured, and `STARTTLS` answers `500` when no certificate material is configured. Not implemented (accepted in types, no effect): `XCLIENT`, `XFORWARD`, PROXY protocol, CRAM-MD5, SNI.
+
 ## [4.0.4] - 2026-08-16
 
 ### Added

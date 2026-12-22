@@ -1,6 +1,6 @@
 {
   "name": "@elitjs/e2e",
-  "version": "4.0.4",
+  "version": "4.1.0",
   "description": "End-to-end test helpers for Elit — real HTTP servers and clients for @elitjs/test suites",
   "type": "module",
   "main": "dist/index.cjs",
