@@ -3,7 +3,6 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from 'node
 import { join, resolve } from 'node:path';
 
 import {
-    BUILD_FEATURES,
     PACKAGE_ROOT,
     type DesktopRuntimeName,
     type EnsureBinaryOptions,
@@ -11,140 +10,15 @@ import {
 } from './shared';
 import { resolveDesktopBinaryOverridePath, resolveDesktopCargoTargetBaseDir, resolveDesktopIcon } from './support';
 
-export function ensureDesktopBinary(options: EnsureBinaryOptions): string {
-    const overriddenBinary = resolveDesktopBinaryOverridePath(options.binaryPath, 'ELIT_DESKTOP_BINARY_PATH');
-    if (overriddenBinary) {
-        if (!existsSync(overriddenBinary)) {
-            throw new Error(`Configured desktop runtime binary was not found: ${overriddenBinary}`);
-        }
+const DEVLANG_SHELL_SOURCE = resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'shell.dev');
+const DEVLANG_DIR = resolve(PACKAGE_ROOT, 'desktop', 'devlang');
 
-        return overriddenBinary;
-    }
-
-    let binary = findDesktopBinary(options.runtime, options.release, options.triple, options.cargoTargetDir);
-
-    if (!binary || isDesktopRustBuildStale(binary)) {
-        buildDesktopRuntime(options);
-        binary = findDesktopBinary(options.runtime, options.release, options.triple, options.cargoTargetDir);
-    }
-
-    if (!binary) {
-        throw new Error('Desktop runtime binary was not found after cargo build completed.');
-    }
-
-    return binary;
-}
-
-export function ensureDesktopNativeBinary(options: EnsureNativeBinaryOptions): string {
-    const overriddenBinary = resolveDesktopBinaryOverridePath(options.binaryPath, 'ELIT_DESKTOP_NATIVE_BINARY_PATH');
-    if (overriddenBinary) {
-        if (!existsSync(overriddenBinary)) {
-            throw new Error(`Configured desktop native runtime binary was not found: ${overriddenBinary}`);
-        }
-
-        return overriddenBinary;
-    }
-
-    let binary = findDesktopNativeBinary(options.release, options.triple, options.cargoTargetDir);
-
-    if (!binary || isDesktopRustBuildStale(binary)) {
-        buildDesktopNativeRuntime(options);
-        binary = findDesktopNativeBinary(options.release, options.triple, options.cargoTargetDir);
-    }
-
-    if (!binary) {
-        throw new Error('Desktop native runtime binary was not found after cargo build completed.');
-    }
-
-    return binary;
-}
-
-function buildDesktopRuntime(options: EnsureBinaryOptions): void {
-    const args = [
-        'build',
-        '--manifest-path',
-        resolve(PACKAGE_ROOT, 'Cargo.toml'),
-        '--bin',
-        'elit-desktop',
-        '--no-default-features',
-        '--features',
-        BUILD_FEATURES[options.runtime].join(','),
-    ];
-
-    if (options.release) {
-        args.push('--release');
-    }
-
-    if (options.triple) {
-        args.push('--target', options.triple);
-    }
-
-    const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        CARGO_TARGET_DIR: desktopCargoTargetDir(options.runtime, options.cargoTargetDir),
-    };
-
-    const iconPath = resolveDesktopIcon(options.entryPath);
-    if (iconPath) {
-        env.ELIT_DESKTOP_EXE_ICON = iconPath;
-        env.WAPK_EXE_ICON = iconPath;
-    }
-
-    const result = spawnSync('cargo', args, {
-        cwd: PACKAGE_ROOT,
-        env,
-        stdio: 'inherit',
-        windowsHide: true,
-    });
-
-    if (result.error) {
-        if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-            throw new Error('Cargo is required for desktop mode but was not found in PATH.');
-        }
-
-        throw result.error;
-    }
-
-    if (result.status !== 0) {
-        printDesktopCargoFailureHint('hybrid');
-        process.exit(result.status ?? 1);
-    }
-}
-
-function buildDesktopNativeRuntime(options: EnsureNativeBinaryOptions): void {
-    const devlangExe = resolveDevLangExecutable();
-    const outDir = desktopDevLangOutputDir(options.cargoTargetDir);
-    const binIsWindows = isWindowsTarget(options.triple);
-    const outFile = join(outDir, binIsWindows ? 'elit-desktop-native.exe' : 'elit-desktop-native');
-    const entrySource = resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'main.dev');
-    const shimDll = join(resolve(PACKAGE_ROOT, 'desktop', 'devlang'), 'elitwin.dll');
-
-    mkdirSync(outDir, { recursive: true });
-
-    const result = spawnSync(devlangExe, [
-        'bundle', entrySource, '-o', outFile,
-    ], {
-        cwd: resolve(PACKAGE_ROOT, '..', '..'),
-        stdio: 'inherit',
-        windowsHide: true,
-    });
-
-    if (result.error) {
-        if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
-            throw new Error('The DevLang CLI (d) is required for desktop native mode but was not found. Install DevLang or set ELIT_DEVLANG_EXE.');
-        }
-
-        throw result.error;
-    }
-
-    if (result.status !== 0) {
-        process.exit(result.status ?? 1);
-    }
-
-    // The renderer resolves its Win32 FFI shim from the executable directory.
-    copyFileSync(shimDll, join(outDir, 'elitwin.dll'));
-}
-
+/**
+ * DevLang desktop shell runtime dependencies copied beside the bundled
+ * executable: the Win32 FFI shim, the arch-specific WebView2 loader, and the
+ * JS shim bridge. `webview2/` carries the SDK loaders (arm64 + x64); the
+ * matching one is selected for the host architecture.
+ */
 function resolveDevLangExecutable(): string {
     const override = process.env.ELIT_DEVLANG_EXE;
     if (override && existsSync(override)) {
@@ -171,117 +45,180 @@ function desktopDevLangOutputDir(configuredTargetDir?: string): string {
     ), 'native');
 }
 
+export function ensureDesktopBinary(options: EnsureBinaryOptions): string {
+    const overriddenBinary = resolveDesktopBinaryOverridePath(options.binaryPath, 'ELIT_DESKTOP_BINARY_PATH');
+    if (overriddenBinary) {
+        if (!existsSync(overriddenBinary)) {
+            throw new Error(`Configured desktop runtime binary was not found: ${overriddenBinary}`);
+        }
+
+        return overriddenBinary;
+    }
+
+    let binary = findDesktopBinary(options.release, options.triple, options.cargoTargetDir);
+
+    if (!binary || isDesktopBuildStale(binary)) {
+        buildDesktopRuntime(options);
+        binary = findDesktopBinary(options.release, options.triple, options.cargoTargetDir);
+    }
+
+    if (!binary) {
+        throw new Error('Desktop runtime binary was not found after the DevLang bundle build completed.');
+    }
+
+    return binary;
+}
+
+export function ensureDesktopNativeBinary(options: EnsureNativeBinaryOptions): string {
+    const overriddenBinary = resolveDesktopBinaryOverridePath(options.binaryPath, 'ELIT_DESKTOP_NATIVE_BINARY_PATH');
+    if (overriddenBinary) {
+        if (!existsSync(overriddenBinary)) {
+            throw new Error(`Configured desktop native runtime binary was not found: ${overriddenBinary}`);
+        }
+
+        return overriddenBinary;
+    }
+
+    let binary = findDesktopNativeBinary(options.release, options.triple, options.cargoTargetDir);
+
+    if (!binary || isDesktopBuildStale(binary)) {
+        buildDesktopNativeRuntime(options);
+        binary = findDesktopNativeBinary(options.release, options.triple, options.cargoTargetDir);
+    }
+
+    if (!binary) {
+        throw new Error('Desktop native runtime binary was not found after the DevLang bundle build completed.');
+    }
+
+    return binary;
+}
+
+function buildDesktopRuntime(options: EnsureBinaryOptions): void {
+    const devlangExe = resolveDevLangExecutable();
+    const outDir = desktopDevLangOutputDir(options.cargoTargetDir);
+    const binIsWindows = isWindowsTarget(options.triple);
+    const outFile = join(outDir, binIsWindows ? 'elit-desktop.exe' : 'elit-desktop');
+    const entrySource = DEVLANG_SHELL_SOURCE;
+
+    mkdirSync(outDir, { recursive: true });
+
+    const result = spawnSync(devlangExe, [
+        'bundle', entrySource, '-o', outFile,
+    ], {
+        cwd: resolve(PACKAGE_ROOT, '..', '..'),
+        stdio: 'inherit',
+        windowsHide: true,
+    });
+
+    if (result.error) {
+        if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error('The DevLang CLI (d) is required for desktop mode but was not found. Install DevLang or set ELIT_DEVLANG_EXE.');
+        }
+
+        throw result.error;
+    }
+
+    if (result.status !== 0) {
+        process.exit(result.status ?? 1);
+    }
+
+    copyShellRuntimeAssets(outDir, binIsWindows);
+}
+
+function buildDesktopNativeRuntime(options: EnsureNativeBinaryOptions): void {
+    const devlangExe = resolveDevLangExecutable();
+    const outDir = desktopDevLangOutputDir(options.cargoTargetDir);
+    const binIsWindows = isWindowsTarget(options.triple);
+    const outFile = join(outDir, binIsWindows ? 'elit-desktop-native.exe' : 'elit-desktop-native');
+    const entrySource = resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'main.dev');
+
+    mkdirSync(outDir, { recursive: true });
+
+    const result = spawnSync(devlangExe, [
+        'bundle', entrySource, '-o', outFile,
+    ], {
+        cwd: resolve(PACKAGE_ROOT, '..', '..'),
+        stdio: 'inherit',
+        windowsHide: true,
+    });
+
+    if (result.error) {
+        if ((result.error as NodeJS.ErrnoException).code === 'ENOENT') {
+            throw new Error('The DevLang CLI (d) is required for desktop native mode but was not found. Install DevLang or set ELIT_DEVLANG_EXE.');
+        }
+
+        throw result.error;
+    }
+
+    if (result.status !== 0) {
+        process.exit(result.status ?? 1);
+    }
+
+    copyShellRuntimeAssets(outDir, binIsWindows);
+}
+
+function copyShellRuntimeAssets(outDir: string, binIsWindows: boolean): void {
+    const loaderSubdir = process.arch === 'arm64' ? 'arm64' : 'x64';
+    const assets = [
+        { from: join(DEVLANG_DIR, 'elitwin.dll'), to: 'elitwin.dll' },
+        { from: join(DEVLANG_DIR, 'webview2', 'build', 'native', loaderSubdir, 'WebView2Loader.dll'), to: 'WebView2Loader.dll' },
+        { from: join(DEVLANG_DIR, 'wag-shim.js'), to: 'wag-shim.js' },
+    ];
+
+    for (const asset of assets) {
+        if (existsSync(asset.from)) {
+            copyFileSync(asset.from, join(outDir, asset.to));
+        }
+    }
+    void binIsWindows;
+}
+
 function findDesktopBinary(
-    runtime: DesktopRuntimeName,
     release: boolean,
     triple?: string,
     configuredTargetDir?: string,
-    configuredBinaryPath?: string,
 ): string | null {
-    const overriddenBinary = resolveDesktopBinaryOverridePath(configuredBinaryPath, 'ELIT_DESKTOP_BINARY_PATH');
-    if (overriddenBinary) {
-        return existsSync(overriddenBinary) ? overriddenBinary : null;
-    }
-
-    const targetDir = desktopCargoTargetDir(runtime, configuredTargetDir);
-    const profile = release ? 'release' : 'debug';
+    const targetDir = desktopDevLangOutputDir(configuredTargetDir);
     const binaryName = isWindowsTarget(triple) ? 'elit-desktop.exe' : 'elit-desktop';
-    const candidates = triple
-        ? [join(targetDir, triple, profile, binaryName)]
-        : [join(targetDir, profile, binaryName)];
+    const candidate = join(targetDir, binaryName);
 
-    for (const candidate of candidates) {
-        if (existsSync(candidate)) {
-            return candidate;
-        }
-    }
-
-    return null;
+    return existsSync(candidate) ? candidate : null;
 }
 
 function findDesktopNativeBinary(
     release: boolean,
     triple?: string,
     configuredTargetDir?: string,
-    configuredBinaryPath?: string,
 ): string | null {
-    const overriddenBinary = resolveDesktopBinaryOverridePath(configuredBinaryPath, 'ELIT_DESKTOP_NATIVE_BINARY_PATH');
-    if (overriddenBinary) {
-        return existsSync(overriddenBinary) ? overriddenBinary : null;
-    }
-
-    const targetDir = desktopNativeCargoTargetDir(configuredTargetDir);
-    const profile = release ? 'release' : 'debug';
+    const targetDir = desktopDevLangOutputDir(configuredTargetDir);
     const binaryName = isWindowsTarget(triple) ? 'elit-desktop-native.exe' : 'elit-desktop-native';
-    const candidates = triple
-        ? [join(targetDir, triple, profile, binaryName)]
-        : [join(targetDir, profile, binaryName)];
+    const candidate = join(targetDir, binaryName);
 
-    for (const candidate of candidates) {
-        if (existsSync(candidate)) {
-            return candidate;
-        }
-    }
-
-    return null;
+    return existsSync(candidate) ? candidate : null;
 }
 
-function desktopCargoTargetDir(runtime: DesktopRuntimeName, configuredTargetDir?: string): string {
-    return resolve(resolveDesktopCargoTargetBaseDir(
-        PACKAGE_ROOT,
-        process.cwd(),
-        {
-            ...process.env,
-            ...(configuredTargetDir ? { ELIT_DESKTOP_CARGO_TARGET_DIR: configuredTargetDir } : {}),
-        },
-    ), runtime);
-}
-
-function desktopNativeCargoTargetDir(configuredTargetDir?: string): string {
-    return resolve(resolveDesktopCargoTargetBaseDir(
-        PACKAGE_ROOT,
-        process.cwd(),
-        {
-            ...process.env,
-            ...(configuredTargetDir ? { ELIT_DESKTOP_CARGO_TARGET_DIR: configuredTargetDir } : {}),
-        },
-    ), 'native');
-}
-
-function printDesktopCargoFailureHint(mode: 'hybrid' | 'native'): void {
-    if (process.platform !== 'win32') {
-        return;
-    }
-
-    const binaryConfigLabel = mode === 'native'
-        ? 'desktop.nativeBinaryPath or ELIT_DESKTOP_NATIVE_BINARY_PATH'
-        : 'desktop.binaryPath or ELIT_DESKTOP_BINARY_PATH';
-
-    console.error('[desktop] Cargo build failed. If Windows Application Control blocks Rust build scripts on this machine, configure a prebuilt runtime binary.');
-    console.error(`[desktop] Use ${binaryConfigLabel} to bypass Cargo for desktop runs/builds.`);
-    console.error('[desktop] Use desktop.cargoTargetDir or ELIT_DESKTOP_CARGO_TARGET_DIR if your environment only allows specific cache locations.');
-}
-
-function isDesktopRustBuildStale(binaryPath: string): boolean {
+function isDesktopBuildStale(binaryPath: string): boolean {
     if (!existsSync(binaryPath)) {
         return true;
     }
 
-    return statSync(binaryPath).mtimeMs < getLatestDesktopRustInputMtime();
+    return statSync(binaryPath).mtimeMs < getLatestDevLangInputMtime();
 }
 
-let latestDesktopRustInputMtime: number | undefined;
+let latestDevLangInputMtime: number | undefined;
 
-function getLatestDesktopRustInputMtime(): number {
-    if (latestDesktopRustInputMtime !== undefined) {
-        return latestDesktopRustInputMtime;
+function getLatestDevLangInputMtime(): number {
+    if (latestDevLangInputMtime !== undefined) {
+        return latestDevLangInputMtime;
     }
 
-    latestDesktopRustInputMtime = Math.max(
-        getPathModifiedTime(resolve(PACKAGE_ROOT, 'Cargo.toml')),
-        getPathModifiedTime(resolve(PACKAGE_ROOT, 'src', 'desktop')),
+    latestDevLangInputMtime = Math.max(
+        getPathModifiedTime(DEVLANG_SHELL_SOURCE),
+        getPathModifiedTime(resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'elitwin.c')),
+        getPathModifiedTime(resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'elitwebview.cpp')),
+        getPathModifiedTime(resolve(PACKAGE_ROOT, 'desktop', 'devlang', 'wag-shim.js')),
     );
-    return latestDesktopRustInputMtime;
+    return latestDevLangInputMtime;
 }
 
 function getPathModifiedTime(path: string): number {
