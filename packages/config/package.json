@@ -1,6 +1,6 @@
 {
   "name": "@elitjs/config",
-  "version": "4.0.4",
+  "version": "4.1.0",
   "description": "Config loader for Elit (elit.config.ts)",
   "type": "module",
   "main": "dist/index.cjs",
