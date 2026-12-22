@@ -10,10 +10,15 @@ toolchain (`d`/`devrun`/`devc`).
 
 | File | Purpose |
 | --- | --- |
-| `main.dev` | renderer: payload JSON → tree walk → layout → widgets → interactions |
-| `elitwin.c` | Win32 shim: window, message pump, GDI backbuffer, input state, C-owned text-edit buffer |
+| `main.dev` | native renderer: payload JSON → tree walk → layout → widgets → interactions |
+| `shell.dev` | desktop shell: WebView2 host for externally-run JS runtimes (bun/node/deno child + command/IPC files, loopback HTTP server) |
+| `elitwin.c` | Win32 shim: window, message pump, GDI backbuffer, input state, C-owned text-edit buffer, WebView2 controller binding |
+| `elitwebview.cpp` | WebView2 COM host (C++): environment/controller handlers, Navigate/Eval/PostWebMessage |
 | `elitwin.dll` | prebuilt shim (adjacent prebuilt DLLs take precedence over automatic C preparation) |
+| `WebView2Loader.dll` | arch-specific WebView2 loader (arm64 on ARM64 hosts) |
+| `wag-shim.js` | JS shim bridging external runtimes to the shell via command/IPC files |
 | `sample-payload.json` | sample IR used by `--selftest` |
+| `webview2/` | Microsoft.Web.WebView2 SDK (header + loaders), extracted from the NuGet package |
 
 ## Run
 
@@ -80,10 +85,13 @@ runtime-only in DevLang.
 
 ## Known gaps vs the Rust host (next phases)
 
-- Vector drawing (`vector_drawing.rs`), embedded surfaces (webview/video,
-  `embedded_surfaces.rs`), pickers/checkbox/radio (`form_controls.rs`),
-  `desktopStyleVariants`, multi-value padding/box edges, border radius and
-  DPI scaling are not implemented.
-- Text rendering is GDI `TextOutW` with Segoe UI (no rich text wrapping).
-- Layout is a simplified flex column/row pass (no wrapping, no grow/shrink).
-- External routes are logged instead of opened in a browser.
+- **Rust is fully removed**: the hybrid webview runtime shell
+  (`desktop/main.rs` + `desktop/runtime/` + Cargo) was the last Rust piece and
+  is replaced by `shell.dev` + `wag-shim.js`. The embedded QuickJS runtime
+  mode is dropped — use `--runtime bun|node|deno` (external runtimes only).
+- WebView/Media surfaces render placeholders (WebView2 COM script bridges,
+  media playback and `drawOps` canvas commands are not implemented yet).
+- Vector paths with cubic curves are stroked without fill; rich text
+  wrapping, border-radius clipping and DPI scaling are pending.
+- The `elit desktop build` runtime-bundle flow writes the payload JSON beside
+  the executable instead of the old ELITNUI1 trailer embedding.

@@ -377,7 +377,7 @@ DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
     HBRUSH brush = fill >= 0 ? CreateSolidBrush(devlang_to_colorref(fill)) : NULL;
     HPEN pen = stroke >= 0
         ? CreatePen(PS_SOLID, strokeWidth > 0 ? strokeWidth : 1, devlang_to_colorref(stroke))
-        : (HBRUSH)GetStockObject(NULL_PEN);
+        : (HPEN)GetStockObject(NULL_PEN);
     HGDIOBJ oldBrush = brush ? SelectObject(g_memDC, brush) : SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
     HGDIOBJ oldPen = SelectObject(g_memDC, pen);
     Ellipse(g_memDC, x, y, x + w, y + h);
@@ -392,7 +392,7 @@ DEVLANG_API void win_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int3
     HBRUSH brush = fill >= 0 ? CreateSolidBrush(devlang_to_colorref(fill)) : NULL;
     HPEN pen = stroke >= 0
         ? CreatePen(PS_SOLID, strokeWidth > 0 ? strokeWidth : 1, devlang_to_colorref(stroke))
-        : (HBRUSH)GetStockObject(NULL_PEN);
+        : (HPEN)GetStockObject(NULL_PEN);
     HGDIOBJ oldBrush = brush ? SelectObject(g_memDC, brush) : SelectObject(g_memDC, GetStockObject(NULL_BRUSH));
     HGDIOBJ oldPen = SelectObject(g_memDC, pen);
     RoundRect(g_memDC, x, y, x + w, y + h, rx > 0 ? rx * 2 : 1, rx > 0 ? rx * 2 : 1);

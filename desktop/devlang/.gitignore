@@ -1,5 +1,7 @@
-elitwin.dll
 elitwin.lib
+elitwebview.lib
+*.o
+wag-shim-devlang.js
 .elit-devlang-selftest.jsonl
-
-.elit-devlang-selftest.jsonl
+elitwin.dll
+WebView2Loader.dll
