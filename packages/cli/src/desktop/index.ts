@@ -2,7 +2,7 @@ import { chmodSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from 'node:path';
 
 import { loadConfig } from '@elitjs/config';
-import { ensureDesktopBinary, ensureDesktopNativeBinary, isWindowsTarget, spawnDesktopProcess } from './binary';
+import { DEVLANG_MAIN_SOURCE, DEVLANG_SHELL_SOURCE, ensureDesktopBinary, ensureDesktopNativeBinary, isWindowsTarget, spawnDesktopProcess } from './binary';
 import { getDefaultDesktopMode, parseDesktopBuildArgs, parseDesktopRunArgs, printDesktopHelp, resolveConfiguredDesktopEntry } from './config';
 import { cleanupPreparedEntry, prepareEntry } from './entry';
 import { cleanupPreparedDesktopNativePayload, prepareDesktopNativePayload } from './native';
@@ -72,7 +72,7 @@ async function runDesktopRuntime(options: DesktopRunOptions): Promise<void> {
             entryPath: options.entry,
         });
 
-        const exitCode = await spawnDesktopProcess(binary, ['--runtime', options.runtime, preparedEntry.entryPath]);
+        const exitCode = await spawnDesktopProcess(binary, ['run', DEVLANG_SHELL_SOURCE, '--', '--runtime', options.runtime, preparedEntry.entryPath]);
         if (exitCode !== 0) {
             process.exit(exitCode);
         }
