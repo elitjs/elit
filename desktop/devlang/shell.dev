@@ -269,51 +269,50 @@ fn drain_commands(app App) Applied {
         return Applied(app, false)
     }
     let text = fs.readFileSync(app.commandsFile, "utf8")
-    let offset = app.lastCommandOffset
-    let size = strings.len(text) as f64
-    if size < offset {
-        offset = 0.0
+    // Track consumed lines (lastCommandOffset) rather than byte offsets:
+    // strings.substring indexes Unicode scalars, not UTF-8 bytes, so byte
+    // offsets break on non-ASCII payloads (e.g. Thai/Unicode HTML).
+    let lines = split_lines(text)
+    let complete = (json.len(lines) as i64) - 1
+    if complete < 0 {
+        complete = 0
     }
-    if size <= offset {
+    let start = app.lastCommandOffset as i64
+    if start < 0 || start > complete {
+        start = 0
+    }
+    if complete <= start {
         return Applied(app, false)
     }
-    let chunk = strings.substring(text, offset as i64, size as i64)
     let current = app
     let quit = false
-    let lines = split_lines(chunk)
-    let lineCount = json.len(lines) as i64
-    let i i64 = 0
-    while i < lineCount {
+    let i i64 = start
+    while i < complete {
         let line = strings.trim(json.string(json.at(lines, i)))
         if line != "" {
             let out = apply_command(current, line)
             current = out.app
             if out.quit {
                 quit = true
-                i = lineCount
+                i = complete
             }
         }
         i += 1
     }
-    let next = App(current.commandsFile, current.ipcFile, current.baseTitle, size)
+    let next = App(current.commandsFile, current.ipcFile, current.baseTitle, complete as f64)
     return Applied(next, quit)
 }
 
-// Split text into lines (JSON array of strings).
+// Split text into lines (JSON array of strings). strings.split works on
+// Unicode boundaries; the trailing piece after the last newline is kept.
 fn split_lines(text str) json.Value {
     let lines = json.array()
-    let start i64 = 0
-    let size = strings.len(text) as i64
+    let parts = strings.split(text, "\n")
+    let count = parts.len() as i64
     let i i64 = 0
-    while i < size {
-        if text[i as i32] == 10 {
-            lines = json.push(lines, strings.substring(text, start, i))
-            start = i + 1
-        }
+    while i < count {
+        lines = json.push(lines, parts.at(i))
         i += 1
-    }
-    if start < size {
-        lines = json.push(lines, strings.substring(text, start, size))
     }
     return lines
 }
