@@ -29,6 +29,7 @@ extern fn webview_eval(code: str) void
 extern fn webview_post(json: str) void
 extern fn webview_pop_message() str
 extern fn webview_set_title(title: str) void
+extern fn webview_set_icon(path: str) void
 extern fn webview_load_html(html: str) void
 extern fn webview_init_script(script: str) void
 extern fn webview_destroy() void
@@ -131,6 +132,22 @@ fn abs_path(path str) str {
     return entry_dir() + "/" + path
 }
 
+// Window icon path: absolute paths pass through; relative ones resolve
+// against the process cwd first (how the app's createWindow path is
+// written), then against the shell's own directory.
+fn resolve_icon_path(path str) str {
+    if strings.len(path) > 1 && path[1] as i64 == 58 {
+        return path
+    }
+    if strings.startsWith(path, "/") {
+        return path
+    }
+    if fs.existsSync(path) {
+        return path
+    }
+    return abs_path(path)
+}
+
 // ---------- window command dispatch (child __WAG__ -> shell) ----------
 
 
@@ -149,6 +166,10 @@ fn apply_command(app App, line str) Applied {
         let next = App(app.commandsFile, app.ipcFile, title, app.lastCommandOffset)
         webview_create(title, width as i32, height as i32, "")
         webview_resize(width as i32, height as i32)
+        let icon = member_str(opts, "icon", "")
+        if icon != "" {
+            webview_set_icon(resolve_icon_path(icon))
+        }
         let port = member_num(opts, "proxy_port", -1.0)
         if port >= 0 {
             webview_navigate("http://127.0.0.1:" + (port as i64 as str) + "/")
@@ -294,6 +315,13 @@ fn main() i32 {
         return 1
     }
     fs.writeFileSync(shimTarget, fs.readFileSync(shimSource, "utf8"))
+
+    // Stage the icon rasterizer beside the shim (wag-shim requires it to turn
+    // SVG createWindow icons into PNG before the shell sees them).
+    let iconLibSource = abs_path("icon-raster.cjs")
+    if fs.existsSync(iconLibSource) {
+        fs.writeFileSync(abs_path("elit-icon-devlang.cjs"), fs.readFileSync(iconLibSource, "utf8"))
+    }
 
     let spawnArgs Vec<str> = ["--require", shimTarget, script, commandsFile, ipcFile].toVec()
 

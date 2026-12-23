@@ -15,6 +15,7 @@ toolchain (`d`/`devrun`/`devc`).
 | `elitwin.c` | Win32 shim: window, message pump, GDI backbuffer, input state, C-owned text-edit buffer, plus the full WebView2 COM host (environment/controller completed handlers, web-message queue, options object with additional browser arguments) |
 | `elitwin.dll` | prebuilt shim (adjacent prebuilt DLLs take precedence over automatic C preparation) |
 | `wag-shim.js` | JS shim bridging external runtimes to the shell via command/IPC files |
+| `icon-raster.cjs` | dependency-free icon preparation shared by the CLI and wag-shim: rasterizes SVG window icons to PNG and converts ICO to PNG on macOS |
 | `sample-payload.json` | sample IR used by `--selftest` |
 | `webview2/` | Microsoft.Web.WebView2 SDK (header + per-arch loaders under `build/native/<arch>/`), extracted from the NuGet package |
 
@@ -47,10 +48,16 @@ Window lifecycle (`win_create`/`win_destroy`/`win_pump`/`win_should_close`),
 size (`win_width`/`win_height`), mouse (`win_mouse_x/y/down`), async keys
 (`win_key_pressed`), frame (`win_begin_frame`/`win_end_frame`/`win_frame_enter`),
 drawing (`win_fill_rect`, `win_rect_outline`, `win_text_sized`,
-`win_text_width`), cursors (`win_set_cursor`), titles (`win_set_title`) and a
-C-owned focused text-edit buffer (`win_edit_begin`/`win_edit_text`/
-`win_edit_enter`/`win_edit_end`) — WM_CHAR/Backspace are handled natively so
-DevLang only ever reads complete strings.
+`win_text_width`), cursors (`win_set_cursor`), titles (`win_set_title`), window
+icons (`win_set_icon`; Win32 accepts ICO via `LoadImage` and PNG via
+`CreateIconFromResourceEx`, Linux GTK uses `gtk_window_set_icon_from_file`,
+macOS sets the Dock icon through AppKit) and a C-owned focused text-edit
+buffer (`win_edit_begin`/`win_edit_text`/`win_edit_enter`/`win_edit_end`) —
+WM_CHAR/Backspace are handled natively so DevLang only ever reads complete
+strings. The hybrid shell also exports `webview_set_icon`. The native payload
+carries `window.icon` (the CLI resolves `desktopRenderOptions.icon` or
+auto-detects `icon.*`/`favicon.*` and rasterizes SVG to PNG); hybrid
+`createWindow({ icon })` receives the same treatment through wag-shim.
 
 ## Interaction contract (parity with the Rust host)
 
@@ -91,13 +98,12 @@ runtime-only in DevLang.
   official pattern (vtable layouts verified against WebView2.h with compiler
   `offsetof`, COM STA init on the creating thread, exact completed-handler
   IIDs, free-threaded marshaler on the options object, self-locating loader).
-  On this development machine (Windows Insider build 28000, arm64, WebView2
-  Runtime 159) the spawned browser process exits within ~1-2 seconds for
-  third-party hosts of every configuration tried (both runtime versions,
-  sandbox/GPU flags, old and current loaders, console and GUI hosts) while
-  OS surfaces such as SearchHost keep working — machine-level, not a repo
-  defect. On hosts where third-party WebView2 hosting works, the hybrid
-  shell runs end-to-end.
+  Two lifetime rules matter: the completed handler must AddRef the controller
+  before returning (WebView2 releases its own reference, and later bounds
+  updates then call through a freed vtable), and `put_Bounds` must not run
+  inside `WM_SIZE` — the window proc only records the size and the UI worker
+  applies it after pumping messages. With both in place the hybrid shell runs
+  end-to-end (HTML render, IPC roundtrip, window icon).
 - WebView/Media surfaces render placeholders (WebView2 COM script bridges,
   media playback and `drawOps` canvas commands are not implemented yet).
 - Vector paths with cubic curves are stroked without fill; rich text

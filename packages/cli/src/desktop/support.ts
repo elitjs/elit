@@ -144,6 +144,7 @@ export function createDesktopBootstrapEntry(
     const desktopAutoRenderPath = resolveDesktopBootstrapSupportModulePath('desktop-auto-render', PACKAGE_ROOT, options);
     const renderContextPath = resolveDesktopBootstrapSupportModulePath('render-context', PACKAGE_ROOT, options);
     const defaultTitle = `${resolveDesktopEntryDisplayName(entryPath, appName)} Desktop`;
+    const autoIcon = resolveDesktopIcon(entryPath);
 
     writeFileSync(
         preludePath,
@@ -170,6 +171,7 @@ export function createDesktopBootstrapEntry(
             `const desktopAutoRenderOptions = ${JSON.stringify({
                 center: true,
                 height: 720,
+                ...(autoIcon ? { icon: autoIcon } : {}),
                 title: defaultTitle,
                 width: 1080,
             })};`,

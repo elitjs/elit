@@ -92,7 +92,7 @@ async function runDesktopNativeRuntime(options: DesktopRunOptions): Promise<void
             entryPath: options.entry,
         });
 
-        const exitCode = await spawnDesktopProcess(binary, [preparedPayload.payloadPath]);
+        const exitCode = await spawnDesktopProcess(binary, ['run', DEVLANG_MAIN_SOURCE, '--', preparedPayload.payloadPath]);
         if (exitCode !== 0) {
             process.exit(exitCode);
         }

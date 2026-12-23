@@ -167,6 +167,56 @@ static int utf8_to_utf16(const char *utf8, WCHAR **out) {
     return count;
 }
 
+/* ---- window icons ----
+ * .ico files load through LoadImage; any other file (the CLI/wag-shim
+ * rasterizes SVG to PNG) is treated as a raw PNG, which
+ * CreateIconFromResourceEx accepts directly as icon image data. */
+static HICON g_winIconBig = NULL;
+static HICON g_winIconSmall = NULL;
+
+static HICON elit_load_icon_sized(const char *path, int cx, int cy) {
+    WCHAR *wpath = NULL;
+    HICON icon = NULL;
+    if (!path || !path[0]) return NULL;
+    if (utf8_to_utf16(path, &wpath) <= 0) return NULL;
+    icon = (HICON)LoadImageW(NULL, wpath, IMAGE_ICON, cx, cy, LR_LOADFROMFILE);
+    if (!icon) {
+        HANDLE file = CreateFileW(wpath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                  NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file != INVALID_HANDLE_VALUE) {
+            DWORD size = GetFileSize(file, NULL);
+            if (size >= 8 && size <= 16u * 1024u * 1024u) {
+                unsigned char *data = (unsigned char *)HeapAlloc(GetProcessHeap(), 0, size);
+                if (data) {
+                    DWORD got = 0;
+                    if (ReadFile(file, data, size, &got, NULL) && got == size &&
+                        data[0] == 0x89 && data[1] == 'P' && data[2] == 'N' && data[3] == 'G') {
+                        icon = CreateIconFromResourceEx(data, size, TRUE, 0x00030000, cx, cy, LR_DEFAULTCOLOR);
+                    }
+                    HeapFree(GetProcessHeap(), 0, data);
+                }
+            }
+            CloseHandle(file);
+        }
+    }
+    HeapFree(GetProcessHeap(), 0, wpath);
+    return icon;
+}
+
+static void elit_apply_window_icon(HWND hwnd, const char *path) {
+    HICON big, smallIcon;
+    if (!hwnd || !path || !path[0]) return;
+    big = elit_load_icon_sized(path, GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON));
+    if (!big) return;
+    smallIcon = elit_load_icon_sized(path, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+    if (g_winIconSmall && g_winIconSmall != g_winIconBig) DestroyIcon(g_winIconSmall);
+    if (g_winIconBig) DestroyIcon(g_winIconBig);
+    g_winIconBig = big;
+    g_winIconSmall = smallIcon ? smallIcon : big;
+    SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)g_winIconBig);
+    SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_winIconSmall);
+}
+
 static LRESULT CALLBACK devlang_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -267,6 +317,10 @@ DEVLANG_API void win_destroy(void) {
         DestroyWindow(g_hwnd);
         g_hwnd = NULL;
     }
+    if (g_winIconSmall && g_winIconSmall != g_winIconBig) DestroyIcon(g_winIconSmall);
+    if (g_winIconBig) DestroyIcon(g_winIconBig);
+    g_winIconSmall = NULL;
+    g_winIconBig = NULL;
     g_shouldClose = 1;
     if (g_memDC) {
         DeleteDC(g_memDC);
@@ -395,6 +449,10 @@ DEVLANG_API void win_set_title(const char *title) {
         SetWindowTextW(g_hwnd, wide);
     }
     if (wide) HeapFree(GetProcessHeap(), 0, wide);
+}
+
+DEVLANG_API void win_set_icon(const char *path) {
+    if (g_hwnd) elit_apply_window_icon(g_hwnd, path);
 }
 
 
@@ -578,6 +636,7 @@ static volatile LONG g_wvReady = 0;
 static volatile LONG g_wvShouldClose = 0;
 static void *g_wv2 = NULL;
 static void *g_wv2Ctrl = NULL;
+static volatile LONG g_wvBoundsDirty = 0;
 static wchar_t *g_wvPendingUrl = NULL;
 static wchar_t *g_wvPendingHtml = NULL;
 static wchar_t *g_wvInitScript = NULL;
@@ -710,17 +769,22 @@ static HRESULT __stdcall shell_ctrl_handler_invoke(WvHandler *self, HRESULT resu
     }
     g_wv2Ctrl = controller;
     vt = *(Wv2CtrlVtbl **)controller;
+    /* keep the controller alive past this callback: WebView2 releases its own
+       reference once the completed handler returns, and later WM_SIZE /
+       resize bounds updates would otherwise call through a freed vtable */
+    ((ULONG (__stdcall *)(void *))vt->unknown_addref)(controller);
     bounds.left = 0;
     bounds.top = 0;
     bounds.right = g_wvWidth;
     bounds.bottom = g_wvHeight;
     vt->put_Bounds(controller, bounds);
+    g_wvBoundsDirty = 0;
     vt->put_IsVisible(controller, 1);
     if (vt->get_CoreWebView2(controller, &webview) == S_OK && webview) {
         g_wv2 = webview;
         wv = *(Wv2Vtbl **)webview;
         if (g_wvInitScript) {
-            wv->AddScriptToExecuteOnDocumentCreated(webview, g_wvInitScript, NULL);
+            wv->AddScriptToExecuteOnDocumentCreated(webview, g_wvInitScript, (WvHandler *)&scriptdone_h);
         }
         wv->add_WebMessageReceived(webview, (void *)&g_wvMsgHandler, NULL);
         if (g_wvPendingHtml) {
@@ -932,6 +996,23 @@ static Wv2OptionsVtbl g_wvOptionsVtbl = {
 };
 static WvOptions g_wvOptions = { (Wv2OptionsVtbl *)&g_wvOptionsVtbl };
 
+/* put_Bounds must not run inside WM_SIZE: WebView2's synchronous bounds
+   update re-enters the window procedure while MoveWindow is still sending
+   messages, which terminated the host process. WM_SIZE only records the new
+   size; the UI worker applies it after pumping messages. */
+static void shell_sync_controller_bounds(void) {
+    Wv2CtrlVtbl *vt;
+    RECT bounds;
+    if (!g_wvBoundsDirty || !g_wv2Ctrl) return;
+    g_wvBoundsDirty = 0;
+    vt = *(Wv2CtrlVtbl **)g_wv2Ctrl;
+    bounds.left = 0;
+    bounds.top = 0;
+    bounds.right = g_wvWidth;
+    bounds.bottom = g_wvHeight;
+    vt->put_Bounds(g_wv2Ctrl, bounds);
+}
+
 static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -945,16 +1026,10 @@ static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case WM_ERASEBKGND:
             return 1;
         case WM_SIZE:
-            if (wp != SIZE_MINIMIZED && g_wv2Ctrl) {
-                Wv2CtrlVtbl *vt = *(Wv2CtrlVtbl **)g_wv2Ctrl;
-                RECT bounds;
-                bounds.left = 0;
-                bounds.top = 0;
-                bounds.right = LOWORD(lp);
-                bounds.bottom = HIWORD(lp);
+            if (wp != SIZE_MINIMIZED) {
                 g_wvWidth = LOWORD(lp);
                 g_wvHeight = HIWORD(lp);
-                vt->put_Bounds(g_wv2Ctrl, bounds);
+                g_wvBoundsDirty = 1;
             }
             return 0;
         default:
@@ -1036,6 +1111,8 @@ DEVLANG_API void webview_set_loader(const char *path) {
 #define WV_TASK_POST 4
 #define WV_TASK_INIT_SCRIPT 5
 #define WV_TASK_SET_TITLE 6
+#define WV_TASK_SET_ICON 7
+#define WV_TASK_RESIZE 8
 
 typedef struct WvTask {
     struct WvTask *next;
@@ -1114,6 +1191,25 @@ static void shell_free_task(WvTask *task) {
 static void shell_run_task(WvTask *task) {
     Wv2Vtbl *wv;
     WCHAR *wide = NULL;
+    if (task->kind == WV_TASK_SET_ICON) {
+        /* needs only the window handle, so it applies before the controller
+           finishes establishing */
+        HWND target = g_wvHwnd;
+        if (target && task->arg) elit_apply_window_icon(target, task->arg);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_RESIZE) {
+        /* window operations run on the UI thread; the controller bounds sync
+           happens after MoveWindow returns, never inside its WM_SIZE */
+        HWND target = g_wvHwnd;
+        if (target) {
+            MoveWindow(target, 0, 0, task->width, task->height, TRUE);
+            shell_sync_controller_bounds();
+        }
+        shell_free_task(task);
+        return;
+    }
     if (!g_wv2) {
         shell_free_task(task);
         return;
@@ -1269,6 +1365,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
                 DispatchMessageW(&msg);
             }
             shell_drain_tasks();
+            shell_sync_controller_bounds();
             Sleep(1);
         }
     }
@@ -1281,17 +1378,24 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         }
         if (g_wvShouldClose) break;
         shell_drain_tasks();
+        shell_sync_controller_bounds();
         Sleep(8);
     }
 
     if (g_wv2Ctrl) {
         Wv2CtrlVtbl *vt = *(Wv2CtrlVtbl **)g_wv2Ctrl;
         vt->Close(g_wv2Ctrl);
+        ((ULONG (__stdcall *)(void *))vt->unknown_release)(g_wv2Ctrl);
+        g_wv2Ctrl = NULL;
     }
     if (g_wvHwnd) {
         DestroyWindow(g_wvHwnd);
         g_wvHwnd = NULL;
     }
+    if (g_winIconSmall && g_winIconSmall != g_winIconBig) DestroyIcon(g_winIconSmall);
+    if (g_winIconBig) DestroyIcon(g_winIconBig);
+    g_winIconSmall = NULL;
+    g_winIconBig = NULL;
     CoUninitialize();
     return 0;
 }
@@ -1375,16 +1479,15 @@ DEVLANG_API void webview_init_script(const char *script) {
 DEVLANG_API void webview_resize(int32_t w, int32_t h) {
     g_wvWidth = w;
     g_wvHeight = h;
-    {
-        HWND target = g_wvHwnd;
-        if (target) {
-            MoveWindow(target, 0, 0, w, h, TRUE);
-        }
-    }
+    shell_push_task(WV_TASK_RESIZE, NULL, w, h);
 }
 
 DEVLANG_API void webview_set_title(const char *title) {
     shell_push_task(WV_TASK_SET_TITLE, title, 0, 0);
+}
+
+DEVLANG_API void webview_set_icon(const char *path) {
+    shell_push_task(WV_TASK_SET_ICON, path, 0, 0);
 }
 
 DEVLANG_API void webview_eval(const char *js) {
@@ -1904,10 +2007,26 @@ DEVLANG_API void win_set_cursor(int32_t kind) {
     (void)kind;
 }
 
+/* AppKit has no per-window icon; the application icon (Dock) is the window
+   icon equivalent. NSImage reads PNG/JPEG/TIFF (the CLI/wag-shim converts
+   SVG and ICO to PNG first). */
+static void elit_apply_app_icon(const char *path) {
+    id image, app;
+    if (!path || !path[0]) return;
+    image = msg1((id)objc_getClass("NSImage"), sel("imageWithContentsOfFile:"), (id)nsstring(path));
+    if (!image) return;
+    app = msg0((id)objc_getClass("NSApplication"), sel("sharedApplication"));
+    if (app) msgv1(app, sel("setApplicationIconImage:"), image);
+}
+
 DEVLANG_API void win_set_title(const char *title) {
     if (g_hwnd) {
         msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
     }
+}
+
+DEVLANG_API void win_set_icon(const char *path) {
+    elit_apply_app_icon(path);
 }
 
 DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -2082,6 +2201,10 @@ DEVLANG_API void webview_set_title(const char *title) {
     if (g_wvWindow && title) {
         msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title));
     }
+}
+
+DEVLANG_API void webview_set_icon(const char *path) {
+    elit_apply_app_icon(path);
 }
 
 DEVLANG_API void webview_eval(const char *js) {
@@ -2263,6 +2386,7 @@ unsigned int gdk_keyval_to_unicode(unsigned int keyval);
 void gtk_init_check(int *argc, char ***argv);
 GtkWidget *gtk_window_new(int type);
 void gtk_window_set_title(GtkWindow *window, const char *title);
+int gtk_window_set_icon_from_file(GtkWindow *window, const char *filename, void **err);
 void gtk_window_set_default_size(GtkWindow *window, int width, int height);
 void gtk_window_set_resizable(GtkWindow *window, int resizable);
 GtkWidget *gtk_drawing_area_new(void);
@@ -2667,6 +2791,12 @@ DEVLANG_API void win_set_title(const char *title) {
     }
 }
 
+DEVLANG_API void win_set_icon(const char *path) {
+    if (g_hwnd && path && path[0]) {
+        gtk_window_set_icon_from_file((GtkWindow *)g_hwnd, path, NULL);
+    }
+}
+
 DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
                              int32_t fill, int32_t stroke, int32_t strokeWidth) {
     if (!g_cr) return;
@@ -2855,6 +2985,12 @@ DEVLANG_API void webview_resize(int32_t w, int32_t h) {
 DEVLANG_API void webview_set_title(const char *title) {
     if (g_wvWindow && title) {
         gtk_window_set_title((GtkWindow *)g_wvWindow, title);
+    }
+}
+
+DEVLANG_API void webview_set_icon(const char *path) {
+    if (g_wvWindow && path && path[0]) {
+        gtk_window_set_icon_from_file((GtkWindow *)g_wvWindow, path, NULL);
     }
 }
 

@@ -20,9 +20,37 @@ const __wag = (obj) => {
     fs.appendFileSync(commandsFile, JSON.stringify(obj) + '\n');
 };
 
+let __iconRaster = null;
+try {
+    __iconRaster = require(path.join(__dirname, 'elit-icon-devlang.cjs'));
+} catch {
+    __iconRaster = null; /* staged by shell.dev; resolution falls back to shell.dev */
+}
+
+// Resolve and prepare a window icon before the command reaches the shell:
+// relative paths are tried against the cwd and the entry script directory,
+// and SVG (plus ICO on macOS) is rasterized to a PNG the native shim decodes.
+function __normalizeWindowIcon(icon) {
+    if (!__iconRaster || typeof icon !== 'string' || !icon) return icon;
+    try {
+        const entryDir = typeof process.argv[1] === 'string' ? path.dirname(process.argv[1]) : process.cwd();
+        const normalized = __iconRaster.normalizeDesktopIcon(icon, { entryDir });
+        return typeof normalized === 'string' && normalized ? normalized : icon;
+    } catch {
+        return icon;
+    }
+}
+
 let __onMessage = null;
 
-globalThis.createWindow        = (opts) => __wag({ cmd: 'createWindow', opts: opts ?? {} });
+globalThis.createWindow        = (opts) => {
+    let next = opts ?? {};
+    if (next && typeof next.icon === 'string' && next.icon) {
+        const icon = __normalizeWindowIcon(next.icon);
+        if (icon !== next.icon) next = { ...next, icon };
+    }
+    __wag({ cmd: 'createWindow', opts: next });
+};
 globalThis.windowEval          = (code) => __wag({ cmd: 'windowEval', code });
 globalThis.onMessage           = (fn) => { __onMessage = fn; };
 
