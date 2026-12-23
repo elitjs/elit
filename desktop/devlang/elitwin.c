@@ -20,19 +20,17 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <stdio.h>
 #ifdef _WIN32
 #include <windows.h>
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
 #include <objbase.h>
-#include <stdio.h>
-#include <stdarg.h>
 #endif
 #ifdef __APPLE__
 #include <objc/runtime.h>
 #include <objc/message.h>
-#include <stdio.h>
 #include <stdlib.h>
 #endif
 
@@ -1177,7 +1175,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     HRESULT hrInit;
     MSG msg;
 
-    hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    hrInit = OleInitialize(NULL);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
         g_wvShouldClose = 1;
         return 0;
@@ -1219,8 +1217,8 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         if (createSimple) {
             /* Prefer the simple environment API — the entry point the
                proven-working Rust webview2-com hosts use. */
-            createSimple((void *)&g_wvEnvHandler);
-        } else if (createEnv) {
+                    createSimple((void *)&g_wvEnvHandler);
+                } else if (createEnv) {
             createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
         } else {
             g_wvShouldClose = 1;
