@@ -1171,11 +1171,11 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     RECT rect;
     WCHAR *titleW = NULL;
     int titleChars;
-    HMODULE loader;
     HRESULT hrInit;
+    HMODULE loader;
     MSG msg;
 
-    hrInit = OleInitialize(NULL);
+    hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     if (FAILED(hrInit) && hrInit != RPC_E_CHANGED_MODE) {
         g_wvShouldClose = 1;
         return 0;
@@ -1185,7 +1185,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         typedef BOOL (WINAPI *SetCtxFn)(void *);
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
         SetCtxFn setCtx = user32 ? (SetCtxFn)(void (*)(void))GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
-        if (setCtx) setCtx((void *)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+        if (setCtx) setCtx((void *)-4); /* PER_MONITOR_AWARE_V2 */
     }
 
     ZeroMemory(&wc, sizeof(wc));
@@ -1206,23 +1206,6 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     rect.bottom = params->height;
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
 
-    loader = shell_load_webview2_loader();
-    g_wvLoaderModule = loader;
-    {
-        CreateEnvWithOptionsFn createEnv = loader
-            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
-            : NULL;
-        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
-        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
-        if (createSimple) {
-            /* Prefer the simple environment API — the entry point the
-               proven-working Rust webview2-com hosts use. */
-                    createSimple((void *)&g_wvEnvHandler);
-                } else if (createEnv) {
-            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
-        } else {
-            g_wvShouldClose = 1;
-        }
     titleChars = utf8_to_utf16(params->title ? params->title : "", &titleW);
     if (titleChars <= 0) {
         g_wvShouldClose = 1;
@@ -1230,7 +1213,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     }
 
     g_wvHwnd = CreateWindowExW(0, wc.lpszClassName, titleW,
-        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
         rect.right - rect.left, rect.bottom - rect.top,
         NULL, NULL, wc.hInstance, NULL);
     HeapFree(GetProcessHeap(), 0, titleW);
@@ -1242,7 +1225,21 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     g_wvWidth = params->width;
     g_wvHeight = params->height;
 
-
+    loader = shell_load_webview2_loader();
+    g_wvLoaderModule = loader;
+    {
+        CreateEnvWithOptionsFn createEnv = loader
+            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
+            : NULL;
+        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
+        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
+        if (createSimple) {
+                    createSimple((void *)&g_wvEnvHandler);
+                } else if (createEnv) {
+            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
+        } else {
+            g_wvShouldClose = 1;
+        }
     }
 
     /* Pump until the environment/controller settle. */
@@ -1258,7 +1255,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
             Sleep(1);
         }
     }
-    /* ShowWindow(g_wvHwnd, SW_SHOW); */
+    ShowWindow(g_wvHwnd, SW_SHOW);
 
     while (!g_wvShouldClose) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -1287,14 +1284,13 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
     static int started = 0;
 
     if (g_wvHwnd && g_wvThread) {
-        /* repeated createWindow: the shell owns one window — apply the title */
         if (title && title[0]) {
             shell_push_task(WV_TASK_SET_TITLE, title, 0, 0);
         }
         return 1;
     }
     if (started) {
-        return 1; /* thread already winding up or down */
+        return 1;
     }
     started = 1;
 
@@ -1310,8 +1306,6 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
                 g_wvPendingUrl = urlW;
             }
         }
-        shell_msg_lock(); shell_msg_unlock();
-        shell_task_lock(); shell_task_unlock();
         g_wvThread = CreateThread(NULL, 0, shell_webview_thread, &params, 0, NULL);
         if (!g_wvThread) {
             if (titleCopy) HeapFree(GetProcessHeap(), 0, titleCopy);
@@ -1319,9 +1313,8 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
             return 0;
         }
 
-        /* Wait (without pumping — none of our messages belong to this thread)
-           until the controller settles so createWindow behaves synchronously.
-           params stays alive on this frame until the worker consumed it. */
+        /* Wait until the controller settles. params stays alive on this
+           frame until the worker consumed it. */
         {
             DWORD start = GetTickCount();
             while (!g_wvReady && !g_wvShouldClose && GetTickCount() - start < 15000) {
