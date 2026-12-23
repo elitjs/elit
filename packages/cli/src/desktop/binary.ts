@@ -25,7 +25,7 @@ function resolveDevLangExecutable(): string {
         return override;
     }
 
-    const sibling = resolve(PACKAGE_ROOT, '..', '..', 'DevLang', 'target', 'release',
+    const sibling = resolve(PACKAGE_ROOT, '..', 'DevLang', 'target', 'release',
         isWindowsTarget() ? 'd.exe' : 'd');
     if (existsSync(sibling)) {
         return sibling;
