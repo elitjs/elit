@@ -621,6 +621,32 @@ export default css;
   const wss = new WebSocketServer({ server, path: ELIT_INTERNAL_WS_PATH });
   const webSocketServers: WebSocketServer[] = [wss];
 
+  // HMR/state clients are plain EventEmitters: an emitted 'error' with no
+  // listener throws an uncaught exception and kills the dev server (e.g. a
+  // browser tab dying mid-frame). Detach broken clients instead of crashing.
+  const detachClient = (client: WebSocket) => {
+    wsClients.delete(client);
+    stateManager.unsubscribeAll(client);
+    client.readyState = ReadyState.CLOSED;
+  };
+
+  const broadcastHmr = (message: string) => {
+    wsClients.forEach((client) => {
+      if (client.readyState !== ReadyState.OPEN) return;
+      try {
+        client.send(message, {}, (error?: Error) => {
+          const code = (error as any)?.code;
+          if (!error || code === 'ECONNABORTED' || code === 'ECONNRESET' || code === 'EPIPE' || code === 'WS_NOT_OPEN') {
+            return;
+          }
+          if (config.logging) console.error('[HMR] Send error:', error.message);
+        });
+      } catch (error) {
+        if (config.logging) console.error('[HMR] Broadcast error:', error);
+      }
+    });
+  };
+
   if (config.logging) {
     console.log(`[WebSocket] Internal server initialized at ${ELIT_INTERNAL_WS_PATH}`);
   }
@@ -634,6 +660,11 @@ export default css;
     if (config.logging) {
       console.log('[WebSocket] Internal client connected from', req.socket.remoteAddress);
     }
+
+    ws.on('error', (error: Error) => {
+      if (config.logging) console.error('[WebSocket] Client error:', error.message);
+      detachClient(ws);
+    });
 
     ws.on('message', (data: string) => {
       try {
@@ -655,8 +686,7 @@ export default css;
     });
 
     ws.on('close', () => {
-      wsClients.delete(ws);
-      stateManager.unsubscribeAll(ws);
+      detachClient(ws);
       if (config.logging) console.log('[WebSocket] Internal client disconnected');
     });
   });
@@ -669,7 +699,15 @@ export default css;
       console.log(`[WebSocket] Endpoint ready at ${endpoint.path}`);
     }
 
+    endpointServer.on('error', (error: Error) => {
+      if (config.logging) console.error(`[WebSocket] Endpoint server error at ${endpoint.path}:`, error.message);
+    });
+
     endpointServer.on('connection', (ws: WebSocket, req: IncomingMessage) => {
+      ws.on('error', (error: Error) => {
+        if (config.logging) console.error(`[WebSocket] Endpoint client error at ${endpoint.path}:`, error.message);
+      });
+
       const requestUrl = req.url || endpoint.path;
       const ctx = {
         ws,
@@ -703,39 +741,43 @@ export default css;
       persistent: true,
     });
 
+    watcher.on('error', (error: unknown) => {
+      // Never let watcher failures (deleted watch paths, ENOSPC, ...) kill the dev server.
+      console.error('[HMR] File watcher error:', error);
+    });
+
     watcher.on('change', (path: string) => {
       if (config.logging) console.log(`[HMR] File changed: ${path}`);
-      const message = JSON.stringify({ type: 'update', path, timestamp: Date.now() } as HMRMessage);
-      wsClients.forEach((client) => {
-        if (client.readyState === ReadyState.OPEN) {
-          client.send(message, {}, (err?: Error) => {
-            const code = (err as any)?.code;
-            if (code === 'ECONNABORTED' || code === 'ECONNRESET' || code === 'EPIPE' || code === 'WS_NOT_OPEN') {
-              return;
-            }
-          });
-        }
-      });
+      broadcastHmr(JSON.stringify({ type: 'update', path, timestamp: Date.now() } as HMRMessage));
     });
 
     watcher.on('add', (path: string) => {
       if (config.logging) console.log(`[HMR] File added: ${path}`);
-      const message = JSON.stringify({ type: 'update', path, timestamp: Date.now() } as HMRMessage);
-      wsClients.forEach((client) => {
-        if (client.readyState === ReadyState.OPEN) client.send(message, {});
-      });
+      broadcastHmr(JSON.stringify({ type: 'update', path, timestamp: Date.now() } as HMRMessage));
     });
 
     watcher.on('unlink', (path: string) => {
       if (config.logging) console.log(`[HMR] File removed: ${path}`);
-      const message = JSON.stringify({ type: 'reload', path, timestamp: Date.now() } as HMRMessage);
-      wsClients.forEach((client) => {
-        if (client.readyState === ReadyState.OPEN) client.send(message, {});
-      });
+      broadcastHmr(JSON.stringify({ type: 'reload', path, timestamp: Date.now() } as HMRMessage));
     });
   }
 
   server.setMaxListeners(20);
+
+  // Without an 'error' listener a port conflict (EADDRINUSE — the usual
+  // "elit dev is still running" restart crash) would throw an uncaught
+  // exception with a raw stack instead of an actionable message.
+  server.on('error', (error: NodeJS.ErrnoException) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`\n[Server] Port ${config.port} is already in use.`);
+      console.error('  Stop the other process or run with a different port (elit dev --port <port>).');
+      process.exit(1);
+    }
+
+    console.error('[Server] Fatal error:', error);
+    process.exit(1);
+  });
+
   server.listen(config.port, config.host, () => {
     if (config.logging) {
       console.log('\n🚀 Elit Dev Server');
@@ -792,11 +834,28 @@ export default css;
     }
 
     if (webSocketServers.length > 0) {
-      webSocketServers.forEach((wsServer) => wsServer.close());
+      webSocketServers.forEach((wsServer) => {
+        // Destroy lingering upgraded sockets so server.close() can resolve
+        // even when remote peers vanished without a close frame.
+        wsServer.clients.forEach((client: any) => {
+          try {
+            client._socket?.destroy();
+          } catch {
+            // Ignore destroy errors on already-dead sockets.
+          }
+        });
+        wsServer.close();
+      });
       wsClients.clear();
     }
 
     return new Promise<void>((resolveClose) => {
+      // Keep-alive HTTP sockets (fetch/undici) and upgraded WebSocket sockets
+      // can outlive close() and stall the callback forever — force them shut.
+      // The @elitjs/http Server wrapper hides closeAllConnections, so reach
+      // the native Node server for it.
+      const nativeServer = (server as any).nativeServer;
+      nativeServer?.closeAllConnections?.();
       server.close(() => {
         if (config.logging) console.log('[Server] Closed');
         resolveClose();
