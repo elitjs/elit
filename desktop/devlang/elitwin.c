@@ -19,7 +19,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <objbase.h>
-
+#include <stdio.h>
+#include <stdarg.h>
 
 #ifdef _WIN32
 #define DEVLANG_API __declspec(dllexport)
@@ -1187,6 +1188,23 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     rect.bottom = params->height;
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
 
+    loader = shell_load_webview2_loader();
+    g_wvLoaderModule = loader;
+    {
+        CreateEnvWithOptionsFn createEnv = loader
+            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
+            : NULL;
+        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
+        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
+        if (createSimple) {
+            /* Prefer the simple environment API — the entry point the
+               proven-working Rust webview2-com hosts use. */
+            createSimple((void *)&g_wvEnvHandler);
+        } else if (createEnv) {
+            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
+        } else {
+            g_wvShouldClose = 1;
+        }
     titleChars = utf8_to_utf16(params->title ? params->title : "", &titleW);
     if (titleChars <= 0) {
         g_wvShouldClose = 1;
@@ -1206,23 +1224,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     g_wvWidth = params->width;
     g_wvHeight = params->height;
 
-    loader = shell_load_webview2_loader();
-    g_wvLoaderModule = loader;
-    {
-        CreateEnvWithOptionsFn createEnv = loader
-            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
-            : NULL;
-        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
-        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
-        if (createSimple) {
-            /* Prefer the simple environment API — the entry point the
-               proven-working Rust webview2-com hosts use. */
-            createSimple((void *)&g_wvEnvHandler);
-        } else if (createEnv) {
-            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
-        } else {
-            g_wvShouldClose = 1;
-        }
+
     }
 
     /* Pump until the environment/controller settle. */
@@ -1314,7 +1316,14 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
 }
 
 DEVLANG_API int32_t webview_ready(void) { return g_wvReady ? 1 : 0; }
-DEVLANG_API int32_t webview_should_close(void) { return g_wvShouldClose ? 1 : 0; }
+DEVLANG_API int32_t webview_should_close(void) {
+    static int last = -1;
+    int v = g_wvShouldClose ? 1 : 0;
+    if (v != last) {
+        last = v;
+    }
+    return v;
+}
 DEVLANG_API int32_t webview_width(void) { return g_wvWidth; }
 DEVLANG_API int32_t webview_height(void) { return g_wvHeight; }
 
