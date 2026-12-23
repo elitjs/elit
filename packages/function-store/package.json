@@ -1,6 +1,6 @@
 {
   "name": "@elitjs/function-store",
-  "version": "4.2.0",
+  "version": "4.2.1",
   "description": "File-backed TypeScript function store with sandboxed execution for Elit",
   "type": "module",
   "main": "dist/index.cjs",

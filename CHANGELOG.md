@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.1] - 2026-12-24
+
+### Fixed
+- **Dev server no longer crashes on HMR socket errors** - `elit dev` died whenever a WebSocket client died mid-frame (tab reload/close racing an HMR update, partial frame split across TCP chunks, hard reset): `parseFrame` threw and the `@elitjs/ws` client emitted an `error` event with no listener, terminating the whole dev server process. The dev server now attaches `error` handlers to every connected WebSocket and detaches broken clients from the broadcast set and shared-state subscriptions instead of crashing; the three duplicated watcher broadcast blocks are unified into one `broadcastHmr` helper; watcher `error` events are handled; a port conflict (`EADDRINUSE`) prints an actionable message and exits 1 instead of a raw stack.
+- **`@elitjs/ws` hard-reset cleanup (shutdown hang / zombie dev process)** - ignorable socket errors (`ECONNRESET`/`ECONNABORTED`/`EPIPE`) were dropped without destroying the raw socket, leaving half-dead connections open forever so `server.close()` never completed and the dev process lingered holding its port. The ws server now always destroys the socket on client errors and emits `close` on hard resets (an RST never produces `end`); the dev server's `close()` reaches the native server's `closeAllConnections()` so keep-alive sockets drain immediately.
+- **Desktop hybrid server-mode navigation** - the `proxy_port` navigate command used the broken integer→string address cast (`as str`) that fails in the DevLang source runtime; it now uses string interpolation, matching the `format_number` fix (server-mode windows created via `createWindowServer` navigate correctly).
+- **`@elitjs/native` style resolve import** - uses the named `styles` export instead of the default import, which resolves to the module namespace under CJS interop and loses the method's `this` binding.
+
 ## [4.2.0] - 2026-12-23
 
 ### Added
