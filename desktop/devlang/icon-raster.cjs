@@ -665,7 +665,7 @@ function resolvePaint(value, gradients, matrix) {
 
 function renderSvgToPng(svgText, size) {
     size = size || 256;
-    const input = String(svgText).replace(/<!--[\s\S]*?-->/g, '');
+    const input = String(svgText);
     const gradients = {};
     const rawOps = [];
     let rootWidth = size, rootHeight = size, viewBox = null;
@@ -673,9 +673,11 @@ function renderSvgToPng(svgText, size) {
     const transformStack = [];
     let pendingGradient = null;
 
-    const tagRe = /<\s*(\/?)\s*([A-Za-z_][\w:.-]*)([^>]*?)(\/?)>/g;
+    /* comment or tag; comments are skipped by the scanner, never rewritten */
+    const tagRe = /<!--[\s\S]*?-->|<\s*(\/?)\s*([A-Za-z_][\w:.-]*)([^>]*?)(\/?)>/g;
     let match;
     while ((match = tagRe.exec(input))) {
+        if (match[2] === undefined) continue;
         const closing = match[1] === '/';
         const name = match[2];
         const body = match[3] || '';
