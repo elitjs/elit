@@ -208,7 +208,7 @@ fn apply_command(app App, line str) Applied {
         }
         let port = member_num(opts, "proxy_port", -1.0)
         if port >= 0 {
-            webview_navigate("http://127.0.0.1:" + (port as i64 as str) + "/")
+            webview_navigate("http://127.0.0.1:${port as i64}/")
         } else if json.has(opts, "url") {
             webview_navigate(member_str(opts, "url", ""))
         } else if json.has(opts, "html") {
