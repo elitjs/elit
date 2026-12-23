@@ -1,4 +1,7 @@
-import styles, { type NativeStyleResolveOptions } from '@elitjs/style';
+// Use the named `styles` export (not the default import): under CJS
+// interop the default import resolves to the module namespace object and
+// the method loses its `this` binding.
+import { styles } from '@elitjs/style';
 import type {
     NativeElementNode,
     NativeNode,
