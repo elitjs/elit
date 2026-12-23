@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.2.0] - 2026-12-23
+
+### Added
+- **Desktop runtime rebuilt on DevLang (Rust removed)** - `desktop/devlang` now hosts both desktop modes: `main.dev` (immediate-mode native renderer), `shell.dev` (WebView2 hybrid shell) and one auto-prepared `elitwin.c` shim. All Rust desktop sources and Cargo files are removed; `elit desktop run`/`build` drive the DevLang runtime (`d`/`devrun`) directly.
+- **Three-platform `elitwin.c` backends** - Windows (Win32/GDI + WebView2), Linux (GTK3/cairo/Pango/WebKitGTK) and macOS (AppKit/WKWebView via the Objective-C runtime) export the same `win_*`/`webview_*` FFI symbols so `main.dev` and `shell.dev` stay platform-agnostic.
+- **Window icons for native and hybrid** - `win_set_icon`/`webview_set_icon` (Win32 ICO via `LoadImage` and raw PNG via `CreateIconFromResourceEx`, Linux `gtk_window_set_icon_from_file`, macOS application icon). The dependency-free `icon-raster.cjs` rasterizes SVG icons to PNG (and ICO to PNG on macOS) and is shared by the CLI native payload and wag-shim; `icon.*`/`favicon.*` auto-detection works in both modes.
+- **Custom title bars and frameless windows** - window options (`decorations`, `resizable`, `minimizable`, `maximizable`, `closable`, `alwaysOnTop`, `x`, `y`, `maximized`) in `setDesktopRenderOptions` and hybrid `createWindow`; frameless windows are edge-to-edge (`WM_NCCALCSIZE` returns 0) with border resizing via `WM_NCHITTEST` plus an injected 6px edge probe for hybrid WebView2; drag/minimize/maximize/unmaximize/setPosition/setSize/setAlwaysOnTop on all backends; native `nativeDrag` prop and built-in `desktop:minimize`/`desktop:maximize`/`desktop:unmaximize`/`desktop:close` actions; hybrid window chrome commands (`drag`, `minimize`, `maximize`, `unmaximize`, `setPosition`, `setSize`, `setAlwaysOnTop`) are implemented instead of ignored.
+- **New desktop examples** - `examples/desktop-hybrid-example` and `examples/desktop-native-example` showcase frameless custom-title-bar apps; `examples/desktop-example.ts` custom mode works via `ELIT_DESKTOP_EXAMPLE=custom`.
+
+### Fixed
+- **WebView2 hybrid host lifetime** - AddRef the controller before the completed handler returns; run resize on the UI worker thread; apply `put_Bounds` outside `WM_SIZE`; pass a real completed handler to `AddScriptToExecuteOnDocumentCreated`; wait for the UI worker during teardown; unwrap JSON-quoted page messages in wag-shim.
+- **Native desktop renderer** - press dispatch runs after the layout walk so real mouse clicks hit current hit regions; nested controls inside a `nativeDrag` container take precedence over the container; `first_text_of` descends into Text elements so `@elitjs/el` buttons show labels; `parse_color` 6-digit channel nibble fix; physical mouse-button fallback; `format_number` uses string interpolation.
+- **CLI desktop** - native mode spawns `d run main.dev -- <payload>`; hybrid bootstrap auto-detects the window icon; shell.dev command parsing is Unicode-safe (line-based, `strings.split`).
+
+### Changed
+- **Desktop runtime implementation** - desktop native/hybrid now run on the DevLang source runtime; the embedded QuickJS runtime mode is dropped (hybrid uses external node/bun/deno runtimes).
+
 ## [4.1.2] - 2026-12-22
 
 ### Fixed
