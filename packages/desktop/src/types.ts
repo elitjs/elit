@@ -14,6 +14,7 @@ export interface WindowOptions {
     decorations?: boolean;
     transparent?: boolean;
     always_on_top?: boolean;
+    alwaysOnTop?: boolean;
     minimizable?: boolean;
     maximizable?: boolean;
     closable?: boolean;

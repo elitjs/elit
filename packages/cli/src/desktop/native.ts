@@ -44,6 +44,15 @@ function resolveDesktopNativeWindowOptions(
         height: desktopRenderOptions?.height ?? 720,
         center: desktopRenderOptions?.center ?? true,
         autoClose: desktopRenderOptions?.autoClose ?? false,
+        ...(desktopRenderOptions?.x !== undefined ? { x: desktopRenderOptions.x } : {}),
+        ...(desktopRenderOptions?.y !== undefined ? { y: desktopRenderOptions.y } : {}),
+        ...(desktopRenderOptions?.maximized !== undefined ? { maximized: desktopRenderOptions.maximized } : {}),
+        ...(desktopRenderOptions?.decorations !== undefined ? { decorations: desktopRenderOptions.decorations } : {}),
+        ...(desktopRenderOptions?.resizable !== undefined ? { resizable: desktopRenderOptions.resizable } : {}),
+        ...(desktopRenderOptions?.minimizable !== undefined ? { minimizable: desktopRenderOptions.minimizable } : {}),
+        ...(desktopRenderOptions?.maximizable !== undefined ? { maximizable: desktopRenderOptions.maximizable } : {}),
+        ...(desktopRenderOptions?.closable !== undefined ? { closable: desktopRenderOptions.closable } : {}),
+        ...(desktopRenderOptions?.alwaysOnTop !== undefined ? { alwaysOnTop: desktopRenderOptions.alwaysOnTop } : {}),
         ...(icon ? { icon } : {}),
     };
 }

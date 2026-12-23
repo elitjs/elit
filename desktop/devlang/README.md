@@ -59,6 +59,39 @@ carries `window.icon` (the CLI resolves `desktopRenderOptions.icon` or
 auto-detects `icon.*`/`favicon.*` and rasterizes SVG to PNG); hybrid
 `createWindow({ icon })` receives the same treatment through wag-shim.
 
+Window chrome (custom title bars): `win_set_window_flags` /
+`webview_set_window_flags` take a bitmask (`ELIT_WF_DECORATIONS`,
+`ELIT_WF_RESIZABLE`, `ELIT_WF_MINIMIZABLE`, `ELIT_WF_MAXIMIZABLE`,
+`ELIT_WF_CLOSABLE`, `ELIT_WF_ALWAYS_ON_TOP`; default all but always-on-top).
+With decorations cleared the Win32 window becomes `WS_POPUP` (keeping
+`WS_THICKFRAME` when resizable, with `WM_GETMINMAXINFO` clamping maximize to
+the monitor work area), Linux GTK clears `gtk_window_set_decorated`, macOS
+drops `NSWindowStyleMaskTitled`. Window operations: `*_start_drag` (Win32
+`ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION`; Linux
+`gtk_window_begin_move_drag`; macOS pointer-follow loop in the pump),
+`*_minimize`, `*_maximize`, `*_unmaximize`, `*_set_position`, `*_set_size`,
+`*_set_always_on_top`.
+
+## Custom title bar (frameless windows)
+
+Hybrid: pass `createWindow({ decorations: false, resizable: true, ... })`
+(also `x`, `y`, `maximized`, `minimizable`, `maximizable`, `closable`,
+`always_on_top` / `alwaysOnTop`) and draw the bar in the page HTML. WebView2
+does not wire `-webkit-app-region: drag`; wire a `mousedown` on the bar to
+`window.ipc.postMessage('...')` → `onMessage` → `windowDrag()` (Tauri-style),
+the same route the chrome buttons use for `windowMinimize()`,
+`windowMaximize()`, `windowUnmaximize()`, `windowSetAlwaysOnTop(v)`,
+`windowSetPosition(x, y)`, `windowSetSize(w, h)` and `windowQuit()`.
+wag-shim unwraps the JSON string around page messages so `onMessage` sees the
+plain text.
+
+Native: payload `window` accepts `decorations`, `resizable`, `minimizable`,
+`maximizable`, `closable`, `alwaysOnTop`/`always_on_top`, `x`, `y`,
+`maximized`. Mark any element with the `nativeDrag` prop to make its box a
+drag region, and wire buttons to the built-in actions `desktop:minimize`,
+`desktop:maximize`, `desktop:unmaximize`, `desktop:close` (same as
+`desktop:quit`).
+
 ## Interaction contract (parity with the Rust host)
 
 - Press on an element with `nativeAction`/`nativeRoute`: emits
@@ -66,10 +99,11 @@ auto-detects `icon.*`/`favicon.*` and rasterizes SVG to PNG); hybrid
   (`{"event":"press","sourceTag":...}`) and parses `nativePayload` JSON.
 - Enter inside a focused input: emits `{"event":"change","sourceTag":...,
   "inputType":...,"value":...}` as the payload.
-- Built-in actions: `desktop:quit`, `desktop:ping`, `desktop:back`,
-  `desktop:forward`, `desktop:clear-route`, `desktop:navigate` (internal
-  routes update a navigation history and the window title; external
-  `http(s)` routes are logged, not opened).
+- Built-in actions: `desktop:quit` (alias `desktop:close`), `desktop:ping`,
+  `desktop:back`, `desktop:forward`, `desktop:clear-route`, `desktop:navigate`
+  (internal routes update a navigation history and the window title; external
+  `http(s)` routes are logged, not opened), plus window chrome actions
+  `desktop:minimize`, `desktop:maximize`, `desktop:unmaximize`.
 - Output: appended to `interactionOutput.file` as JSON lines and/or printed
   as `ELIT_NATIVE_INTERACTION {json}` on stdout.
 
@@ -110,3 +144,6 @@ runtime-only in DevLang.
   wrapping, border-radius clipping and DPI scaling are pending.
 - The `elit desktop build` runtime-bundle flow writes the payload JSON beside
   the executable instead of the old ELITNUI1 trailer embedding.
+- Custom title bar gaps: `transparent` and `skip_taskbar` are not implemented
+  (accepted and ignored); Linux/macOS backends for window chrome are written
+  against the standard GTK/AppKit APIs but only Windows is exercised here.

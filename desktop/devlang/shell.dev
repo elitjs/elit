@@ -30,6 +30,14 @@ extern fn webview_post(json: str) void
 extern fn webview_pop_message() str
 extern fn webview_set_title(title: str) void
 extern fn webview_set_icon(path: str) void
+extern fn webview_set_window_flags(flags: i32) void
+extern fn webview_start_drag() void
+extern fn webview_minimize() void
+extern fn webview_maximize() void
+extern fn webview_unmaximize() void
+extern fn webview_set_position(x: i32, y: i32) void
+extern fn webview_set_size(w: i32, h: i32) void
+extern fn webview_set_always_on_top(on: i32) void
 extern fn webview_load_html(html: str) void
 extern fn webview_init_script(script: str) void
 extern fn webview_destroy() void
@@ -164,8 +172,26 @@ fn apply_command(app App, line str) Applied {
         let width = member_num(opts, "width", 900.0)
         let height = member_num(opts, "height", 600.0)
         let next = App(app.commandsFile, app.ipcFile, title, app.lastCommandOffset)
+        // Window chrome options (Electron-style): decorations: false gives a
+        // borderless window for an app-drawn title bar (windowDrag etc).
+        let flags i64 = 0
+        if member_bool(opts, "decorations", true) { flags += 1 }
+        if member_bool(opts, "resizable", true) { flags += 2 }
+        if member_bool(opts, "minimizable", true) { flags += 4 }
+        if member_bool(opts, "maximizable", true) { flags += 8 }
+        if member_bool(opts, "closable", true) { flags += 16 }
+        let topMost = member_bool(opts, "always_on_top", false)
+        if member_bool(opts, "alwaysOnTop", false) { topMost = true }
+        if topMost { flags += 32 }
+        webview_set_window_flags(flags as i32)
         webview_create(title, width as i32, height as i32, "")
         webview_resize(width as i32, height as i32)
+        if json.has(opts, "x") && json.has(opts, "y") {
+            webview_set_position(member_num(opts, "x", 0.0) as i32, member_num(opts, "y", 0.0) as i32)
+        }
+        if member_bool(opts, "maximized", false) {
+            webview_maximize()
+        }
         let icon = member_str(opts, "icon", "")
         if icon != "" {
             webview_set_icon(resolve_icon_path(icon))
@@ -193,9 +219,36 @@ fn apply_command(app App, line str) Applied {
     if cmd == "quit" {
         return Applied(app, true)
     }
-    // minimize/maximize/unmaximize/drag/setPosition/setSize/setAlwaysOnTop
-// apply to the OS chrome window, which the WebView2 shell always shows
-       // with standard decorations - accepted and ignored
+    if cmd == "minimize" {
+        webview_minimize()
+        return Applied(app, false)
+    }
+    if cmd == "maximize" {
+        webview_maximize()
+        return Applied(app, false)
+    }
+    if cmd == "unmaximize" {
+        webview_unmaximize()
+        return Applied(app, false)
+    }
+    if cmd == "drag" {
+        webview_start_drag()
+        return Applied(app, false)
+    }
+    if cmd == "setPosition" {
+        webview_set_position(member_num(message, "x", 0.0) as i32, member_num(message, "y", 0.0) as i32)
+        return Applied(app, false)
+    }
+    if cmd == "setSize" {
+        webview_set_size(member_num(message, "w", 0.0) as i32, member_num(message, "h", 0.0) as i32)
+        return Applied(app, false)
+    }
+    if cmd == "setAlwaysOnTop" {
+        let on = 0
+        if member_bool(message, "value", false) { on = 1 }
+        webview_set_always_on_top(on as i32)
+        return Applied(app, false)
+    }
     return Applied(app, false)
     }
 }
