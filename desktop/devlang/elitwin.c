@@ -673,6 +673,19 @@ static HRESULT __stdcall shell_handler_query(WvHandler *self, const IID *riid, v
 static ULONG __stdcall shell_handler_addref(WvHandler *self) { (void)self; return 1; }
 static ULONG __stdcall shell_handler_release(WvHandler *self) { (void)self; return 1; }
 
+/* completed-handler for AddScriptToExecuteOnDocumentCreated: WebView2
+   dereferences this when the script registers - a NULL handler here
+   crashes the browser process silently (the white-screen root cause). */
+static HRESULT __stdcall shell_scriptdone_invoke(WvHandler *self, HRESULT result, void *script_id) {
+    (void)self; (void)result; (void)script_id;
+    return S_OK;
+}
+static Wv2HandlerVtbl scriptdone_vtbl = {
+    (void *)&shell_handler_query, (void *)&shell_handler_addref, (void *)&shell_handler_release,
+    (void *)&shell_scriptdone_invoke
+};
+static WvHandler scriptdone_h = { (Wv2HandlerVtbl *)&scriptdone_vtbl };
+
 static HRESULT __stdcall shell_env_handler_invoke(WvHandler *self, HRESULT result, void *environment) {
     Wv2EnvVtbl *vt;
     (void)self;
@@ -1135,7 +1148,7 @@ static void shell_run_task(WvTask *task) {
             if (utf8_to_utf16(task->arg, &wide) > 0) {
                 if (g_wvInitScript) HeapFree(GetProcessHeap(), 0, g_wvInitScript);
                 g_wvInitScript = wide;
-                wv->AddScriptToExecuteOnDocumentCreated(g_wv2, g_wvInitScript, NULL);
+                wv->AddScriptToExecuteOnDocumentCreated(g_wv2, g_wvInitScript, (WvHandler *)&scriptdone_h);
             }
             break;
         case WV_TASK_SET_TITLE: {
@@ -1185,7 +1198,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         typedef BOOL (WINAPI *SetCtxFn)(void *);
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
         SetCtxFn setCtx = user32 ? (SetCtxFn)(void (*)(void))GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
-        if (setCtx) setCtx((void *)-4); /* PER_MONITOR_AWARE_V2 */
+        if (setCtx) setCtx((void *)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
     }
 
     ZeroMemory(&wc, sizeof(wc));
@@ -1212,6 +1225,8 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         return 0;
     }
 
+    /* WS_VISIBLE at creation: ShowWindow from any host thread inside the
+       DevLang runtime process silently terminated the worker thread. */
     g_wvHwnd = CreateWindowExW(0, wc.lpszClassName, titleW,
         WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
         rect.right - rect.left, rect.bottom - rect.top,
@@ -1234,8 +1249,10 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
         CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
         if (createSimple) {
-                    createSimple((void *)&g_wvEnvHandler);
-                } else if (createEnv) {
+            /* Prefer the simple environment API — the entry point the
+               proven-working Rust webview2-com hosts use. */
+            createSimple((void *)&g_wvEnvHandler);
+        } else if (createEnv) {
             createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
         } else {
             g_wvShouldClose = 1;
@@ -1255,7 +1272,6 @@ static DWORD WINAPI shell_webview_thread(void *param) {
             Sleep(1);
         }
     }
-    ShowWindow(g_wvHwnd, SW_SHOW);
 
     while (!g_wvShouldClose) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -1284,13 +1300,14 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
     static int started = 0;
 
     if (g_wvHwnd && g_wvThread) {
+        /* repeated createWindow: the shell owns one window — apply the title */
         if (title && title[0]) {
             shell_push_task(WV_TASK_SET_TITLE, title, 0, 0);
         }
         return 1;
     }
     if (started) {
-        return 1;
+        return 1; /* thread already winding up or down */
     }
     started = 1;
 
