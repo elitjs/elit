@@ -1,4 +1,4 @@
-// elit-desktop-native (DevLang) — immediate-mode renderer for the Elit native
+// elit-desktop-native (DevLang) - immediate-mode renderer for the Elit native
 // desktop payload JSON, replacing the egui/eframe Rust host.
 //
 //   d desktop/devlang/main.dev desktop/devlang/sample-payload.json
@@ -18,50 +18,50 @@ use "std/strings"
 use "std/cli"
 use "std/math"
 
-extern fn win_create(title: str, w: i32, h: i32): i32
-extern fn win_destroy(): void
-extern fn win_should_close(): i32
-extern fn win_width(): i32
-extern fn win_height(): i32
-extern fn win_mouse_x(): i32
-extern fn win_mouse_y(): i32
-extern fn win_mouse_down(): i32
-extern fn win_key_pressed(vk: i32): i32
-extern fn win_pump(): void
-extern fn win_frame_enter(): i32
-extern fn win_begin_frame(): void
-extern fn win_end_frame(): void
-extern fn win_fill_rect(x: i32, y: i32, w: i32, h: i32, rgb: i32): void
-extern fn win_rect_outline(x: i32, y: i32, w: i32, h: i32, rgb: i32): void
-extern fn win_text_sized(x: i32, y: i32, text: str, rgb: i32, size: i32): void
-extern fn win_text_width(text: str, size: i32): i32
-extern fn win_set_cursor(kind: i32): void
-extern fn win_set_title(title: str): void
-extern fn win_edit_begin(text: str): void
-extern fn win_edit_end(): void
-extern fn win_edit_text(): str
-extern fn win_edit_enter(): i32
-extern fn win_ellipse(x: i32, y: i32, w: i32, h: i32, fill: i32, stroke: i32, strokeWidth: i32): void
-extern fn win_round_rect(x: i32, y: i32, w: i32, h: i32, r: i32, fill: i32, stroke: i32, strokeWidth: i32): void
-extern fn win_line(x1: i32, y1: i32, x2: i32, y2: i32, rgb: i32, strokeWidth: i32): void
+extern fn win_create(title: str, w: i32, h: i32) i32
+extern fn win_destroy() void
+extern fn win_should_close() i32
+extern fn win_width() i32
+extern fn win_height() i32
+extern fn win_mouse_x() i32
+extern fn win_mouse_y() i32
+extern fn win_mouse_down() i32
+extern fn win_key_pressed(vk: i32) i32
+extern fn win_pump() void
+extern fn win_frame_enter() i32
+extern fn win_begin_frame() void
+extern fn win_end_frame() void
+extern fn win_fill_rect(x: i32, y: i32, w: i32, h: i32, rgb: i32) void
+extern fn win_rect_outline(x: i32, y: i32, w: i32, h: i32, rgb: i32) void
+extern fn win_text_sized(x: i32, y: i32, text: str, rgb: i32, size: i32) void
+extern fn win_text_width(text: str, size: i32) i32
+extern fn win_set_cursor(kind: i32) void
+extern fn win_set_title(title: str) void
+extern fn win_edit_begin(text: str) void
+extern fn win_edit_end() void
+extern fn win_edit_text() str
+extern fn win_edit_enter() i32
+extern fn win_ellipse(x: i32, y: i32, w: i32, h: i32, fill: i32, stroke: i32, strokeWidth: i32) void
+extern fn win_round_rect(x: i32, y: i32, w: i32, h: i32, r: i32, fill: i32, stroke: i32, strokeWidth: i32) void
+extern fn win_line(x1: i32, y1: i32, x2: i32, y2: i32, rgb: i32, strokeWidth: i32) void
 
 struct DispatchOut { env json.Value; quit bool }
 struct WalkOut { env json.Value; regions json.Value; main f64; cross f64 }
 
 // ---------- color accessors (file-level vars cannot be captured by fns) ----------
 
-fn color_text(): i32 { return 0xe8eaf2 }
-fn color_dim(): i32 { return 0x9aa3b5 }
-fn color_outline(): i32 { return 0x3a4356 }
-fn color_surface(): i32 { return 0x161b26 }
-fn color_accent(): i32 { return 0x2f6feb }
-fn color_accent_hover(): i32 { return 0x3a76d8 }
-fn color_accent_pressed(): i32 { return 0x2a5fc4 }
-fn color_button_idle(): i32 { return 0x274069 }
+fn color_text() i32 { return 0xe8eaf2 }
+fn color_dim() i32 { return 0x9aa3b5 }
+fn color_outline() i32 { return 0x3a4356 }
+fn color_surface() i32 { return 0x161b26 }
+fn color_accent() i32 { return 0x2f6feb }
+fn color_accent_hover() i32 { return 0x3a76d8 }
+fn color_accent_pressed() i32 { return 0x2a5fc4 }
+fn color_button_idle() i32 { return 0x274069 }
 
 // ---------- missing-key-safe JSON helpers ----------
 
-fn member_str(obj: json.Value, key: str, fallback: str): str {
+fn member_str(obj json.Value, key str, fallback str) str {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "string" {
@@ -71,7 +71,7 @@ fn member_str(obj: json.Value, key: str, fallback: str): str {
     return fallback
 }
 
-fn member_num(obj: json.Value, key: str, fallback: f64): f64 {
+fn member_num(obj json.Value, key str, fallback f64) f64 {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "number" {
@@ -81,7 +81,7 @@ fn member_num(obj: json.Value, key: str, fallback: f64): f64 {
     return fallback
 }
 
-fn member_bool(obj: json.Value, key: str, fallback: bool): bool {
+fn member_bool(obj json.Value, key str, fallback bool) bool {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "bool" {
@@ -91,7 +91,7 @@ fn member_bool(obj: json.Value, key: str, fallback: bool): bool {
     return fallback
 }
 
-fn member_obj(obj: json.Value, key: str): json.Value {
+fn member_obj(obj json.Value, key str) json.Value {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "object" {
@@ -101,14 +101,14 @@ fn member_obj(obj: json.Value, key: str): json.Value {
     return json.object()
 }
 
-fn member_json_or_null(obj: json.Value, key: str): json.Value {
+fn member_json_or_null(obj json.Value, key str) json.Value {
     if json.has(obj, key) {
         return json.get(obj, key)
     }
     return json.null_value()
 }
 
-fn member_json_array(obj: json.Value, key: str): json.Value {
+fn member_json_array(obj json.Value, key str) json.Value {
     let value = member_json_or_null(obj, key)
     if json.kind(value) == "array" {
         return value
@@ -116,28 +116,28 @@ fn member_json_array(obj: json.Value, key: str): json.Value {
     return json.array()
 }
 
-fn format_number(value: f64): str {
+fn format_number(value f64) str {
     if value == math.floor(value) && math.abs(value) < 1e15 {
-        return "${value as i64}"
+        return value as i64 as str
     }
-    return "${value}"
+    return value as str
 }
 
-fn choose(cond: bool, a: f64, b: f64): f64 {
+fn choose(cond bool, a f64, b f64) f64 {
     if cond {
         return a
     }
     return b
 }
 
-fn choose_str(cond: bool, a: str, b: str): str {
+fn choose_str(cond bool, a str, b str) str {
     if cond {
         return a
     }
     return b
 }
 
-fn pick(fixed: f64, fallback: f64): f64 {
+fn pick(fixed f64, fallback f64) f64 {
     if fixed >= 0 {
         return fixed
     }
@@ -146,22 +146,22 @@ fn pick(fixed: f64, fallback: f64): f64 {
 
 // ---------- CSS value parsing (subset of parse_css_color/parse_css_number) ----------
 
-fn hex_digit(value: u8): i64 {
+fn hex_digit(value u8) i64 {
     if value >= 48 && value <= 57 { return value as i64 - 48 }
     if value >= 97 && value <= 102 { return value as i64 - 87 }
     if value >= 65 && value <= 70 { return value as i64 - 55 }
     return -1
 }
 
-fn color_channel(first: i64, second: i64, triple: bool): i64 {
+fn color_channel(first i64, second i64, triple bool) i64 {
     if triple {
         return first * 17
     }
     return first * 16 + second
 }
 
-/** "#RGB"/"#RRGGBB" (extra alpha digits ignored) → 0xRRGGBB for the shim. */
-fn parse_color(text: str, fallback: i32): i32 {
+// "#RGB"/"#RRGGBB" (extra alpha digits ignored) -> 0xRRGGBB for the shim.
+fn parse_color(text str, fallback i32) i32 {
     if !strings.startsWith(text, "#") {
         return fallback
     }
@@ -177,23 +177,23 @@ fn parse_color(text: str, fallback: i32): i32 {
     if r < 0 || g < 0 || b < 0 {
         return fallback
     }
-    let red: i64 = color_channel(r, hex_digit(hex[1]), triple)
-    let green: i64 = color_channel(g, hex_digit(hex[3]), triple)
-    let blue: i64 = color_channel(b, hex_digit(hex[5]), triple)
+    let red i64 = color_channel(r, hex_digit(hex[1]), triple)
+    let green i64 = color_channel(g, hex_digit(hex[3]), triple)
+    let blue i64 = color_channel(b, hex_digit(hex[5]), triple)
     if red < 0 || green < 0 || blue < 0 {
         return fallback
     }
     return (red as i32) * 65536 + (green as i32) * 256 + blue as i32
 }
 
-/** Leading number of a CSS value such as "12px" (multi-value edges: first number). */
-fn css_px(text: str, fallback: f64): f64 {
-    let index: i64 = 0
+// Leading number of a CSS value such as "12px" (multi-value edges: first number).
+fn css_px(text str, fallback f64) f64 {
+    let index i64 = 0
     let size = strings.len(text) as i64
     let started = false
-    let whole: f64 = 0.0
-    let fraction: f64 = 0.0
-    let divisor: f64 = 1.0
+    let whole f64 = 0.0
+    let fraction f64 = 0.0
+    let divisor f64 = 1.0
     let inFraction = false
     while index < size {
         let byte = text[index as i32]
@@ -221,9 +221,9 @@ fn css_px(text: str, fallback: f64): f64 {
     return whole + fraction
 }
 
-/** End offset (exclusive) of the leading number, for sequential scans. */
-fn css_px_span_end(text: str, fallback: i64): i64 {
-    let index: i64 = 0
+// End offset (exclusive) of the leading number, for sequential scans.
+fn css_px_span_end(text str, fallback i64) i64 {
+    let index i64 = 0
     let size = strings.len(text) as i64
     let started = false
     while index < size {
@@ -246,11 +246,11 @@ fn css_px_span_end(text: str, fallback: i64): i64 {
     return size
 }
 
-/** "minX minY width height" → JSON array of four numbers (SVG viewBox order). */
-fn view_box_parts(text: str): json.Value {
+// "minX minY width height" -> JSON array of four numbers (SVG viewBox order).
+fn view_box_parts(text str) json.Value {
     let out = json.array()
     let rest = text
-    let i: i64 = 0
+    let i i64 = 0
     while i < 4 {
         let span = css_px_span_end(rest, -1)
         if span <= 0 {
@@ -269,18 +269,18 @@ fn view_box_parts(text: str): json.Value {
 
 // ---------- node helpers ----------
 
-fn node_kind(node: json.Value): str {
+fn node_kind(node json.Value) str {
     return member_str(node, "kind", "")
 }
 
-fn node_children(node: json.Value): json.Value {
+fn node_children(node json.Value) json.Value {
     if node_kind(node) == "element" && json.has(node, "children") {
         return json.get(node, "children")
     }
     return json.array()
 }
 
-fn node_props(node: json.Value): json.Value {
+fn node_props(node json.Value) json.Value {
     if node_kind(node) == "element" && json.has(node, "props") {
         let props = json.get(node, "props")
         if json.kind(props) == "object" {
@@ -290,7 +290,7 @@ fn node_props(node: json.Value): json.Value {
     return json.object()
 }
 
-fn style_of(node: json.Value): json.Value {
+fn style_of(node json.Value) json.Value {
     let props = node_props(node)
     if json.has(props, "style") {
         let style = json.get(props, "style")
@@ -301,35 +301,35 @@ fn style_of(node: json.Value): json.Value {
     return json.object()
 }
 
-fn source_tag(node: json.Value): str {
+fn source_tag(node json.Value) str {
     return member_str(node, "sourceTag", "")
 }
 
-fn node_component(node: json.Value): str {
+fn node_component(node json.Value) str {
     return member_str(node, "component", "")
 }
 
-fn is_button(node: json.Value): bool {
+fn is_button(node json.Value) bool {
     return source_tag(node) == "button" || node_component(node) == "Button"
 }
 
-fn is_input(node: json.Value): bool {
+fn is_input(node json.Value) bool {
     return source_tag(node) == "input" || node_component(node) == "TextInput" || node_component(node) == "Input"
 }
 
-fn is_toggle(node: json.Value): bool {
+fn is_toggle(node json.Value) bool {
     return node_component(node) == "Toggle"
 }
 
-fn is_slider(node: json.Value): bool {
+fn is_slider(node json.Value) bool {
     return node_component(node) == "Slider"
 }
 
-fn is_picker(node: json.Value): bool {
+fn is_picker(node json.Value) bool {
     return node_component(node) == "Picker"
 }
 
-fn binding_id_of(node: json.Value): str {
+fn binding_id_of(node json.Value) str {
     let props = node_props(node)
     if json.has(props, "nativeBinding") {
         let binding = json.get(props, "nativeBinding")
@@ -340,7 +340,7 @@ fn binding_id_of(node: json.Value): str {
     return ""
 }
 
-fn state_text(env: json.Value, stateId: str, fallback: str): str {
+fn state_text(env json.Value, stateId str, fallback str) str {
     if stateId != "" {
         let state = json.get(env, "state")
         if json.has(state, stateId) {
@@ -350,20 +350,20 @@ fn state_text(env: json.Value, stateId: str, fallback: str): str {
     return fallback
 }
 
-fn state_is_true(env: json.Value, stateId: str, fallback: bool): bool {
+fn state_is_true(env json.Value, stateId str, fallback bool) bool {
     if stateId != "" {
         return state_text(env, stateId, "") == "true"
     }
     return fallback
 }
 
-fn first_text_of(node: json.Value): str {
+fn first_text_of(node json.Value) str {
     if node_kind(node) == "text" {
         return member_str(node, "value", "")
     }
     let children = node_children(node)
     let count = json.len(children) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < count {
         let child = json.at(children, i)
         if node_kind(child) == "text" {
@@ -376,11 +376,11 @@ fn first_text_of(node: json.Value): str {
 
 // ---------- interactions ----------
 
-/**
- * Built-in desktop:* actions (quit/ping/back/forward/clear-route/navigate),
- * interaction output (JSON lines to interactionOutput.file and/or stdout).
- */
-fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
+//
+ // Built-in desktop:* actions (quit/ping/back/forward/clear-route/navigate),
+ // interaction output (JSON lines to interactionOutput.file and/or stdout).
+
+fn dispatch(env json.Value, interaction json.Value) DispatchOut {
     unsafe {
     let hasAction = json.has(interaction, "action") && !json.is_null(json.get(interaction, "action"))
     let action = ""
@@ -397,13 +397,13 @@ fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
     let updated = json.set(env, "lastLine", line)
 
     if member_bool(updated, "interactionStdout", false) {
-        print("ELIT_NATIVE_INTERACTION ${line}")
+        print("ELIT_NATIVE_INTERACTION " + line)
     }
     let file = member_str(updated, "interactionFile", "")
     if file != "" {
         let ok = fs.appendFileSync(file, line + "\n")
         if !ok {
-            print("failed to write desktop native interaction output: ${file}")
+            print("failed to write desktop native interaction output: " + file)
         }
     }
 
@@ -449,14 +449,14 @@ fn dispatch(env: json.Value, interaction: json.Value): DispatchOut {
         }
     }
     if route != "" {
-        print("[desktop] external route skipped in DevLang renderer: ${route}")
+        print("[desktop] external route skipped in DevLang renderer: " + route)
     }
     return DispatchOut(updated, false)
     }
 }
 
-/** Rust parity (`resolved_window_title`): `{base}` or `{base} - {route}`. */
-fn apply_nav_title(env: json.Value): json.Value {
+// Rust parity (`resolved_window_title`): `{base}` or `{base} - {route}`.
+fn apply_nav_title(env json.Value) json.Value {
     unsafe {
     let baseTitle = member_str(env, "baseTitle", "Elit")
     let index = member_num(env, "historyIndex", -1.0)
@@ -472,7 +472,7 @@ fn apply_nav_title(env: json.Value): json.Value {
     }
 }
 
-fn nav_to(env: json.Value, route: str): json.Value {
+fn nav_to(env json.Value, route str) json.Value {
     unsafe {
     if route == "" {
         return env
@@ -483,7 +483,7 @@ fn nav_to(env: json.Value, route: str): json.Value {
     if index >= 0 {
         let keepCount = index as i64 + 1
         let size = json.len(history) as i64
-        let i: i64 = 0
+        let i i64 = 0
         while i < size && i < keepCount {
             kept = json.push(kept, json.at(history, i))
             i += 1
@@ -496,12 +496,12 @@ fn nav_to(env: json.Value, route: str): json.Value {
     }
 }
 
-/**
- * Assemble {action, route, payload} from the element's nativeAction /
- * nativeRoute / nativePayload props. `payload` carries the control event
- * ({event, sourceTag, inputType?, value?/checked?}).
- */
-fn build_interaction(node: json.Value, payload: json.Value): json.Value {
+//
+ // Assemble {action, route, payload} from the elements nativeAction /
+ // nativeRoute / nativePayload props. `payload` carries the control event
+ // ({event, sourceTag, inputType?, value?/checked?}).
+
+fn build_interaction(node json.Value, payload json.Value) json.Value {
     let props = node_props(node)
     let interaction = json.object()
     let withAction = json.set(interaction, "action", member_json_or_null(props, "nativeAction"))
@@ -515,14 +515,14 @@ fn build_interaction(node: json.Value, payload: json.Value): json.Value {
     return json.set(withRoute, "payload", payload)
 }
 
-fn dispatch_press(env: json.Value, node: json.Value): DispatchOut {
+fn dispatch_press(env json.Value, node json.Value) DispatchOut {
     let payload = json.object()
     let withEvent = json.set(payload, "event", "press")
     let withTag = json.set(withEvent, "sourceTag", source_tag(node))
     return dispatch(env, build_interaction(node, withTag))
 }
 
-fn dispatch_change(env: json.Value, node: json.Value, value: str): DispatchOut {
+fn dispatch_change(env json.Value, node json.Value, value str) DispatchOut {
     let inputType = member_str(node_props(node), "type", "text")
     let payload = json.object()
     let withEvent = json.set(payload, "event", "change")
@@ -532,7 +532,7 @@ fn dispatch_change(env: json.Value, node: json.Value, value: str): DispatchOut {
     return dispatch(env, build_interaction(node, withValue))
 }
 
-fn dispatch_checked_change(env: json.Value, node: json.Value, checked: bool): DispatchOut {
+fn dispatch_checked_change(env json.Value, node json.Value, checked bool) DispatchOut {
     let payload = json.object()
     let withEvent = json.set(payload, "event", "change")
     let withTag = json.set(withEvent, "sourceTag", source_tag(node))
@@ -542,8 +542,8 @@ fn dispatch_checked_change(env: json.Value, node: json.Value, checked: bool): Di
 
 // ---------- tree walking (measure + draw) ----------
 
-/** Per-component natural height; -1 when the generic flow applies. */
-fn component_height(node: json.Value, style: json.Value): f64 {
+// Per-component natural height; -1 when the generic flow applies.
+fn component_height(node json.Value, style json.Value) f64 {
     let component = node_component(node)
     if component == "Divider" { return 9.0 }
     if component == "Progress" { return 14.0 }
@@ -559,7 +559,7 @@ fn component_height(node: json.Value, style: json.Value): f64 {
     return -1.0
 }
 
-fn button_chrome(styleBg: str, pressed: bool, hovered: bool): i32 {
+fn button_chrome(styleBg str, pressed bool, hovered bool) i32 {
     if styleBg != "" {
         return parse_color(styleBg, color_button_idle())
     }
@@ -572,7 +572,7 @@ fn button_chrome(styleBg: str, pressed: bool, hovered: bool): i32 {
     return color_accent()
 }
 
-fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool): f64 {
+fn measure_node(env json.Value, node json.Value, availW f64, horizontal bool) f64 {
     unsafe {
     let style = style_of(node)
     let padding = css_px(member_str(style, "padding", ""), 0.0)
@@ -604,9 +604,9 @@ fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool
     let children = node_children(node)
     let count = json.len(children) as i64
 
-    let total: f64 = 0.0
-    let largest: f64 = 0.0
-    let i: i64 = 0
+    let total f64 = 0.0
+    let largest f64 = 0.0
+    let i i64 = 0
     while i < count {
         let childSize = measure_node(env, json.at(children, i), availW - padding * 2.0, horizontalChildren)
         total += childSize
@@ -633,21 +633,21 @@ fn measure_node(env: json.Value, node: json.Value, availW: f64, horizontal: bool
     }
 }
 
-/**
- * Draw one node (and its subtree) at x/y inside availW. `horizontal` is the
- * PARENT's layout direction. Collects hit regions when measureOnly is false.
- */
+//
+ // Draw one node (and its subtree) at x/y inside availW. `horizontal` is the
+ // PARENTs layout direction. Collects hit regions when measureOnly is false.
+
 fn walk(
-    env: json.Value,
-    node: json.Value,
-    x: f64,
-    y: f64,
-    availW: f64,
-    horizontal: bool,
-    regions: json.Value,
-    measureOnly: bool,
-    frames: i64,
-): WalkOut {
+    env json.Value,
+    node json.Value,
+    x f64,
+    y f64,
+    availW f64,
+    horizontal bool,
+    regions json.Value,
+    measureOnly bool,
+    frames i64,
+) WalkOut {
     unsafe {
     let style = style_of(node)
     let padding = css_px(member_str(style, "padding", ""), 0.0)
@@ -683,9 +683,9 @@ fn walk(
     let count = json.len(children) as i64
 
     let sizes = json.array()
-    let contentMain: f64 = 0.0
-    let contentCross: f64 = 0.0
-    let ci: i64 = 0
+    let contentMain f64 = 0.0
+    let contentCross f64 = 0.0
+    let ci i64 = 0
     while ci < count {
         let child = json.at(children, ci)
         let childSize = measure_node(env, child, innerW, horizontalChildren)
@@ -705,8 +705,8 @@ fn walk(
     let displayH = component_height(node, style)
     let minH = choose(interactive || pressable, 36.0, 0.0)
     let content = contentMain + padding * 2.0
-    let boxW: f64 = pick(fixedW, choose(horizontalChildren, contentMain + padding * 2.0, availW))
-    let boxH: f64 = pick(fixedH, choose(displayH >= 0, displayH, choose(content < minH, minH, content)))
+    let boxW f64 = pick(fixedW, choose(horizontalChildren, contentMain + padding * 2.0, availW))
+    let boxH f64 = pick(fixedH, choose(displayH >= 0, displayH, choose(content < minH, minH, content)))
 
     if !measureOnly && component == "Divider" {
         let lineY = y + boxH / 2.0
@@ -764,8 +764,8 @@ fn walk(
 
     let childEnv = env
     let childRegions = regions
-    let offset: f64 = 0.0
-    let ci2: i64 = 0
+    let offset f64 = 0.0
+    let ci2 i64 = 0
     while ci2 < count {
         let child = json.at(children, ci2)
         let childSize = json.float(json.at(sizes, ci2))
@@ -830,7 +830,7 @@ fn walk(
         let bindingId = binding_id_of(node)
         let current = state_text(childEnv, bindingId, "")
         let optionCount = json.len(options) as i64
-        let oi: i64 = 0
+        let oi i64 = 0
         let shown = false
         while oi < optionCount {
             let option = json.at(options, oi)
@@ -885,11 +885,11 @@ fn walk(
 
 // ---------- vector drawing ----------
 
-/**
- * Vector component: SVG-like viewBox + element children
- * (circle/rect/ellipse with cx/cy/r or x/y/width/height + fill/stroke).
- */
-fn draw_vector(env: json.Value, node: json.Value, x: f64, y: f64, boxW: f64, boxH: f64, regions: json.Value): WalkOut {
+//
+ // Vector component: SVG-like viewBox + element children
+ // (circle/rect/ellipse with cx/cy/r or x/y/width/height + fill/stroke).
+
+fn draw_vector(env json.Value, node json.Value, x f64, y f64, boxW f64, boxH f64, regions json.Value) WalkOut {
     unsafe {
     let props = node_props(node)
     let parts = view_box_parts(member_str(props, "viewBox", "0 0 100 100"))
@@ -902,7 +902,7 @@ fn draw_vector(env: json.Value, node: json.Value, x: f64, y: f64, boxW: f64, box
 
     let children = node_children(node)
     let count = json.len(children) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < count {
         let child = json.at(children, i)
         let shape = source_tag(child)
@@ -950,10 +950,10 @@ fn draw_vector(env: json.Value, node: json.Value, x: f64, y: f64, boxW: f64, box
 
 // ---------- focus + event handling ----------
 
-fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): DispatchOut {
+fn handle_press(env json.Value, regions json.Value, mx f64, my f64) DispatchOut {
     unsafe {
     let count = json.len(regions) as i64
-    let i: i64 = count - 1
+    let i i64 = count - 1
     while i >= 0 {
         let region = json.at(regions, i)
         let rx = member_num(region, "x", 0.0)
@@ -994,7 +994,7 @@ fn handle_press(env: json.Value, regions: json.Value, mx: f64, my: f64): Dispatc
     }
 }
 
-fn toggle_press(env: json.Value, node: json.Value): DispatchOut {
+fn toggle_press(env json.Value, node json.Value) DispatchOut {
     let bindingId = binding_id_of(node)
     let checked = !state_is_true(env, bindingId,
         member_bool(node_props(node), "checked", false))
@@ -1007,7 +1007,7 @@ fn toggle_press(env: json.Value, node: json.Value): DispatchOut {
     return dispatch_checked_change(env, node, checked)
 }
 
-fn slider_press(env: json.Value, node: json.Value, mx: f64, rx: f64, rw: f64): DispatchOut {
+fn slider_press(env json.Value, node json.Value, mx f64, rx f64, rw f64) DispatchOut {
     let props = node_props(node)
     let sliderMin = member_num(props, "min", 0.0)
     let sliderMax = member_num(props, "max", 100.0)
@@ -1026,7 +1026,7 @@ fn slider_press(env: json.Value, node: json.Value, mx: f64, rx: f64, rw: f64): D
     return dispatch_change(env, node, text)
 }
 
-fn picker_press(env: json.Value, node: json.Value): DispatchOut {
+fn picker_press(env json.Value, node json.Value) DispatchOut {
     let props = node_props(node)
     let options = member_json_array(props, "options")
     let optionCount = json.len(options) as i64
@@ -1035,8 +1035,8 @@ fn picker_press(env: json.Value, node: json.Value): DispatchOut {
     }
     let bindingId = binding_id_of(node)
     let current = state_text(env, bindingId, "")
-    let nextIndex: i64 = -1
-    let i: i64 = 0
+    let nextIndex i64 = -1
+    let i i64 = 0
     while i < optionCount {
         let option = json.at(options, i)
         if member_str(option, "value", "") == current {
@@ -1064,7 +1064,7 @@ fn picker_press(env: json.Value, node: json.Value): DispatchOut {
     return dispatch_change(env, node, value)
 }
 
-fn handle_editing(env: json.Value): DispatchOut {
+fn handle_editing(env json.Value) DispatchOut {
     unsafe {
     let focusedTag = member_str(env, "focusedTag", "")
     if focusedTag == "" {
@@ -1083,7 +1083,7 @@ fn handle_editing(env: json.Value): DispatchOut {
 
 // ---------- payload ----------
 
-fn window_member(payload: json.Value, key: str): json.Value {
+fn window_member(payload json.Value, key str) json.Value {
     let window = member_obj(payload, "window")
     if json.has(window, key) {
         return json.get(window, key)
@@ -1091,7 +1091,7 @@ fn window_member(payload: json.Value, key: str): json.Value {
     return json.null_value()
 }
 
-fn window_str(payload: json.Value, key: str, fallback: str): str {
+fn window_str(payload json.Value, key str, fallback str) str {
     let value = window_member(payload, key)
     if json.kind(value) == "string" {
         return json.string(value)
@@ -1099,7 +1099,7 @@ fn window_str(payload: json.Value, key: str, fallback: str): str {
     return fallback
 }
 
-fn window_num(payload: json.Value, key: str, fallback: f64): f64 {
+fn window_num(payload json.Value, key str, fallback f64) f64 {
     let value = window_member(payload, key)
     if json.kind(value) == "number" {
         return json.float(value)
@@ -1107,7 +1107,7 @@ fn window_num(payload: json.Value, key: str, fallback: f64): f64 {
     return fallback
 }
 
-fn window_bool(payload: json.Value, key: str, fallback: bool): bool {
+fn window_bool(payload json.Value, key str, fallback bool) bool {
     let value = window_member(payload, key)
     if json.kind(value) == "bool" {
         return json.bool(value)
@@ -1115,10 +1115,10 @@ fn window_bool(payload: json.Value, key: str, fallback: bool): bool {
     return fallback
 }
 
-fn join_string_array(values: json.Value): str {
+fn join_string_array(values json.Value) str {
     let out = ""
     let count = json.len(values) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < count {
         let item = json.at(values, i)
         if json.kind(item) == "string" {
@@ -1132,8 +1132,8 @@ fn join_string_array(values: json.Value): str {
     return out
 }
 
-/** stateDescriptors → display-string state map. */
-fn init_state(payload: json.Value): json.Value {
+// stateDescriptors -> display-string state map.
+fn init_state(payload json.Value) json.Value {
     let state = json.object()
     if !json.has(payload, "tree") {
         return state
@@ -1144,7 +1144,7 @@ fn init_state(payload: json.Value): json.Value {
     }
     let descriptors = json.get(tree, "stateDescriptors")
     let count = json.len(descriptors) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < count {
         let descriptor = json.at(descriptors, i)
         if json.has(descriptor, "id") {
@@ -1169,7 +1169,7 @@ fn init_state(payload: json.Value): json.Value {
     return state
 }
 
-fn init_env(payload: json.Value, interactionFile: str, interactionStdout: bool, emitReady: bool): json.Value {
+fn init_env(payload json.Value, interactionFile str, interactionStdout bool, emitReady bool) json.Value {
     let env = json.object()
     let withBase = json.set(env, "baseTitle", window_str(payload, "title", "Elit"))
     let withFile = json.set(withBase, "interactionFile", interactionFile)
@@ -1184,8 +1184,8 @@ fn init_env(payload: json.Value, interactionFile: str, interactionStdout: bool, 
     return json.set(withFocusedNode, "lastLine", "")
 }
 
-/** First-frame `desktop:ready` interaction when emitReady is set. */
-fn emit_ready_once(env: json.Value, payload: json.Value): DispatchOut {
+// First-frame `desktop:ready` interaction when emitReady is set.
+fn emit_ready_once(env json.Value, payload json.Value) DispatchOut {
     if member_bool(env, "readyEmitted", true) || !member_bool(env, "emitReadyRequested", false) {
         return DispatchOut(env, false)
     }
@@ -1203,7 +1203,7 @@ fn emit_ready_once(env: json.Value, payload: json.Value): DispatchOut {
 
 // ---------- main loop ----------
 
-fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
+fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
     unsafe {
     let title = window_str(payload, "title", "Elit")
     let width = window_num(payload, "width", 900.0)
@@ -1221,7 +1221,7 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
     }
     let rootCount = json.len(roots) as i64
 
-    let frames: i64 = 0
+    let frames i64 = 0
     let regions = json.array()
     let prevMouseDown = false
     let quit = false
@@ -1256,8 +1256,8 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
             quit = true
         }
 
-        let offsetY: f64 = 0.0
-        let i: i64 = 0
+        let offsetY f64 = 0.0
+        let i i64 = 0
         while i < rootCount {
             let root = json.at(roots, i)
             let measured = measure_node(mutableEnv, root, win_width() as f64, false)
@@ -1270,7 +1270,7 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
 
         let regionCount = json.len(regions) as i64
         let hoverInput = false
-        let ri: i64 = regionCount - 1
+        let ri i64 = regionCount - 1
         while ri >= 0 {
             let region = json.at(regions, ri)
             let rx = member_num(region, "x", 0.0)
@@ -1295,7 +1295,7 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
 
         if selftest && frames == 30 && !clicked {
             let count = json.len(regions) as i64
-            let si: i64 = 0
+            let si i64 = 0
             while si < count {
                 let region = json.at(regions, si)
                 let kind = member_str(region, "kind", "press")
@@ -1317,7 +1317,7 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
             if selftest {
                 let line = member_str(mutableEnv, "lastLine", "")
                 if strings.contains(line, "press") {
-                    print("SELFTEST PASS: interaction emitted -> ${line}")
+                    print("SELFTEST PASS: interaction emitted -> " + line)
                     return 0
                 }
                 print("SELFTEST FAIL: no press interaction recorded")
@@ -1332,20 +1332,23 @@ fn run_app(env: json.Value, payload: json.Value, selftest: bool): i32 {
     }
 }
 
-fn fail_with(message: str): i32 {
+fn fail_with(message str) i32 {
     print(message)
     return 1
 }
 
-fn main(): i32 {
+fn main() i32 {
     let args = cli.args()
     let selftest = args.len() > 0 && args[0] == "--selftest"
 
     let payloadPath = ""
-    for candidate in args {
+    let candidateIndex = 0
+    while candidateIndex < args.len() as i64 {
+        let candidate = args[candidateIndex]
         if candidate != "--selftest" && payloadPath == "" {
             payloadPath = candidate
         }
+        candidateIndex += 1
     }
     if payloadPath == "" {
         if selftest {
@@ -1359,7 +1362,7 @@ fn main(): i32 {
     }
 
     if !fs.existsSync(payloadPath) {
-        return fail_with("Error: native desktop payload not found: ${payloadPath}")
+        return fail_with("Error: native desktop payload not found: " + payloadPath)
     }
 
     let text = fs.readFileSync(payloadPath, "utf8")
