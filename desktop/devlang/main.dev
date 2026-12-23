@@ -37,6 +37,7 @@ extern fn win_text_sized(x: i32, y: i32, text: str, rgb: i32, size: i32) void
 extern fn win_text_width(text: str, size: i32) i32
 extern fn win_set_cursor(kind: i32) void
 extern fn win_set_title(title: str) void
+extern fn win_set_icon(path: str) void
 extern fn win_edit_begin(text: str) void
 extern fn win_edit_end() void
 extern fn win_edit_text() str
@@ -118,9 +119,9 @@ fn member_json_array(obj json.Value, key str) json.Value {
 
 fn format_number(value f64) str {
     if value == math.floor(value) && math.abs(value) < 1e15 {
-        return value as i64 as str
+        return "${value as i64}"
     }
-    return value as str
+    return "${value}"
 }
 
 fn choose(cond bool, a f64, b f64) f64 {
@@ -1212,6 +1213,13 @@ fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
     if win_create(title, width as i32, height as i32) == 0 {
         print("failed to create window")
         return 1
+    }
+
+    // Window icon from the payload (the CLI resolves ./public and entry
+    // candidates and rasterizes SVG to PNG before writing the payload).
+    let iconPath = window_str(payload, "icon", "")
+    if iconPath != "" {
+        win_set_icon(iconPath)
     }
 
     let tree = member_obj(payload, "tree")

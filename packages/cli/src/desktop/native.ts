@@ -12,21 +12,24 @@ import type {
     DesktopRunOptions,
     PreparedDesktopNativePayload,
 } from './shared';
+import { normalizeDesktopIconPath } from './icon';
 import { resolveDesktopEntryDisplayName, resolveDesktopIcon } from './support';
 
 function resolveDesktopNativeWindowIcon(entryPath: string, desktopRenderOptions?: DesktopRenderOptions): string | undefined {
+    const entryDir = dirname(resolve(entryPath));
     const configuredIcon = desktopRenderOptions?.icon;
     if (configuredIcon) {
         const candidate = /^(?:[a-z]+:)?[/\\]/i.test(configuredIcon)
             ? configuredIcon
-            : resolve(dirname(resolve(entryPath)), configuredIcon);
+            : resolve(entryDir, configuredIcon);
 
         if (existsSync(candidate)) {
-            return candidate;
+            return normalizeDesktopIconPath(candidate, entryDir);
         }
     }
 
-    return resolveDesktopIcon(entryPath);
+    const detectedIcon = resolveDesktopIcon(entryPath);
+    return detectedIcon ? normalizeDesktopIconPath(detectedIcon, entryDir) : undefined;
 }
 
 function resolveDesktopNativeWindowOptions(
@@ -34,15 +37,14 @@ function resolveDesktopNativeWindowOptions(
     appName: string,
     desktopRenderOptions?: DesktopRenderOptions,
 ): DesktopNativeWindowOptions {
+    const icon = resolveDesktopNativeWindowIcon(entryPath, desktopRenderOptions);
     return {
         title: desktopRenderOptions?.title ?? `${resolveDesktopEntryDisplayName(entryPath, appName)} Desktop`,
         width: desktopRenderOptions?.width ?? 1080,
         height: desktopRenderOptions?.height ?? 720,
         center: desktopRenderOptions?.center ?? true,
         autoClose: desktopRenderOptions?.autoClose ?? false,
-        ...(resolveDesktopNativeWindowIcon(entryPath, desktopRenderOptions)
-            ? { icon: resolveDesktopNativeWindowIcon(entryPath, desktopRenderOptions) }
-            : {}),
+        ...(icon ? { icon } : {}),
     };
 }
 
