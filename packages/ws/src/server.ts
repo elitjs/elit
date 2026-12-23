@@ -147,16 +147,30 @@ export class WebSocketServer extends EventEmitter {
     });
 
     socket.on('end', () => {
+      if (client.readyState === ReadyState.CLOSED) return;
       client.readyState = ReadyState.CLOSED;
       client.emit('close', CLOSE_CODES.NORMAL, '');
     });
 
     socket.on('error', (error: Error) => {
+      // Ignorable errors (ECONNRESET/ECONNABORTED/EPIPE) used to be dropped
+      // without destroying the socket, leaving half-dead connections open
+      // forever — server.close() then never completes.
+      socket.destroy();
       if (isIgnorableConnectionError(error)) {
         return;
       }
 
       client.emit('error', error);
+    });
+
+    // A hard reset (destroyed socket, RST) never produces 'end', so 'close'
+    // must also fire here or clients leak and server.close() hangs forever.
+    socket.on('close', () => {
+      if (client.readyState === ReadyState.CLOSED) return;
+      const abnormal = client.readyState !== ReadyState.CLOSING;
+      client.readyState = ReadyState.CLOSED;
+      client.emit('close', abnormal ? CLOSE_CODES.ABNORMAL : CLOSE_CODES.NORMAL, '');
     });
 
     client.send = (data: Data, _options?: any, callback?: (err?: Error) => void) => {
