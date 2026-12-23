@@ -38,6 +38,14 @@ extern fn win_text_width(text: str, size: i32) i32
 extern fn win_set_cursor(kind: i32) void
 extern fn win_set_title(title: str) void
 extern fn win_set_icon(path: str) void
+extern fn win_set_window_flags(flags: i32) void
+extern fn win_start_drag() void
+extern fn win_minimize() void
+extern fn win_maximize() void
+extern fn win_unmaximize() void
+extern fn win_set_position(x: i32, y: i32) void
+extern fn win_set_size(w: i32, h: i32) void
+extern fn win_set_always_on_top(on: i32) void
 extern fn win_edit_begin(text: str) void
 extern fn win_edit_end() void
 extern fn win_edit_text() str
@@ -178,13 +186,19 @@ fn parse_color(text str, fallback i32) i32 {
     if r < 0 || g < 0 || b < 0 {
         return fallback
     }
-    let red i64 = color_channel(r, hex_digit(hex[1]), triple)
-    let green i64 = color_channel(g, hex_digit(hex[3]), triple)
-    let blue i64 = color_channel(b, hex_digit(hex[5]), triple)
-    if red < 0 || green < 0 || blue < 0 {
+    if triple {
+        return ((r * 17) as i32) * 65536 + ((g * 17) as i32) * 256 + (b * 17) as i32
+    }
+    let g2 = hex_digit(hex[3])
+    let b1 = hex_digit(hex[4])
+    let b2 = hex_digit(hex[5])
+    if size < 6 || g2 < 0 || b1 < 0 || b2 < 0 {
         return fallback
     }
-    return (red as i32) * 65536 + (green as i32) * 256 + blue as i32
+    let red = r * 16 + g
+    let green = b * 16 + g2
+    let blue = b1 * 16 + b2
+    return (red as i32) * 65536 + (green as i32) * 256 + (blue as i32)
 }
 
 // Leading number of a CSS value such as "12px" (multi-value edges: first number).
@@ -410,6 +424,21 @@ fn dispatch(env json.Value, interaction json.Value) DispatchOut {
 
     if action == "desktop:quit" {
         return DispatchOut(updated, true)
+    }
+    if action == "desktop:close" {
+        return DispatchOut(updated, true)
+    }
+    if action == "desktop:minimize" {
+        win_minimize()
+        return DispatchOut(updated, false)
+    }
+    if action == "desktop:maximize" {
+        win_maximize()
+        return DispatchOut(updated, false)
+    }
+    if action == "desktop:unmaximize" {
+        win_unmaximize()
+        return DispatchOut(updated, false)
     }
     if action == "desktop:ping" {
         win_set_title(member_str(updated, "baseTitle", "Elit") + " - IPC OK")
@@ -675,7 +704,8 @@ fn walk(
     let toggle = is_toggle(node)
     let slider = is_slider(node)
     let picker = is_picker(node)
-    let interactive = input || toggle || slider || picker || pressable
+    let drag = member_bool(node_props(node), "nativeDrag", false)
+    let interactive = input || toggle || slider || picker || pressable || drag
     let horizontalChildren = strings.startsWith(member_str(style, "flexDirection", "column"), "row")
     let gap = css_px(member_str(style, "gap", ""), 0.0)
 
@@ -871,8 +901,8 @@ fn walk(
         let withBox = json.set(json.set(json.set(json.set(region,
             "x", x), "y", y), "w", boxW), "h", boxH)
         let withNode = json.set(withBox, "node", node)
-        let kind = choose_str(input, "input", choose_str(toggle, "toggle",
-            choose_str(slider, "slider", choose_str(picker, "picker", "press"))))
+        let kind = choose_str(drag, "drag", choose_str(input, "input", choose_str(toggle, "toggle",
+            choose_str(slider, "slider", choose_str(picker, "picker", "press")))))
         let withKind = json.set(withNode, "kind", kind)
         let withInput = json.set(withKind, "input", input)
         outRegions = json.push(outRegions, withInput)
@@ -964,6 +994,10 @@ fn handle_press(env json.Value, regions json.Value, mx f64, my f64) DispatchOut 
         if mx >= rx && mx <= rx + rw && my >= ry && my <= ry + rh {
             let node = json.get(region, "node")
             let kind = member_str(region, "kind", "press")
+            if kind == "drag" {
+                win_start_drag()
+                return DispatchOut(env, false)
+            }
             if kind == "toggle" {
                 return toggle_press(env, node)
             }
@@ -1210,6 +1244,18 @@ fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
     let width = window_num(payload, "width", 900.0)
     let height = window_num(payload, "height", 600.0)
 
+    // Window chrome options must be applied before creation so the window is
+    // born with the right frame (e.g. decorations: false for a custom title bar).
+    let flags i32 = 0
+    if window_bool(payload, "decorations", true) { flags += 1 }
+    if window_bool(payload, "resizable", true) { flags += 2 }
+    if window_bool(payload, "minimizable", true) { flags += 4 }
+    if window_bool(payload, "maximizable", true) { flags += 8 }
+    if window_bool(payload, "closable", true) { flags += 16 }
+    let alwaysOnTop = window_bool(payload, "alwaysOnTop", false) || window_bool(payload, "always_on_top", false)
+    if alwaysOnTop { flags += 32 }
+    win_set_window_flags(flags)
+
     if win_create(title, width as i32, height as i32) == 0 {
         print("failed to create window")
         return 1
@@ -1220,6 +1266,14 @@ fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
     let iconPath = window_str(payload, "icon", "")
     if iconPath != "" {
         win_set_icon(iconPath)
+    }
+
+    let windowObj = member_obj(payload, "window")
+    if json.has(windowObj, "x") && json.has(windowObj, "y") {
+        win_set_position(window_num(payload, "x", 0.0) as i32, window_num(payload, "y", 0.0) as i32)
+    }
+    if window_bool(payload, "maximized", false) {
+        win_maximize()
     }
 
     let tree = member_obj(payload, "tree")
@@ -1249,14 +1303,6 @@ fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
 
         let mx = win_mouse_x() as f64
         let my = win_mouse_y() as f64
-        let down = win_mouse_down() == 1
-
-        if down && !prevMouseDown {
-            let out = handle_press(mutableEnv, regions, mx, my)
-            mutableEnv = out.env
-            quit = out.quit
-        }
-        prevMouseDown = down
 
         let editOut = handle_editing(mutableEnv)
         mutableEnv = editOut.env
@@ -1275,6 +1321,16 @@ fn run_app(env json.Value, payload json.Value, selftest bool) i32 {
             offsetY += measured
             i += 1
         }
+
+        // Press dispatch runs after the walk so the hit regions reflect the
+        // current frame (they were empty when checked before it).
+        let down = win_mouse_down() == 1
+        if down && !prevMouseDown {
+            let out = handle_press(mutableEnv, regions, mx, my)
+            mutableEnv = out.env
+            quit = out.quit
+        }
+        prevMouseDown = down
 
         let regionCount = json.len(regions) as i64
         let hoverInput = false

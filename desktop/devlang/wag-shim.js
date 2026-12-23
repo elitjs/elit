@@ -78,6 +78,18 @@ globalThis.createWindowServer = async function (app, opts = {}) {
     return { port, host: '127.0.0.1', url: `http://127.0.0.1:${port}/` };
 };
 
+// WebView2 delivers page postMessage strings as JSON text (quoted): unwrap a
+// JSON string so onMessage handlers see the plain message like the Rust host.
+function __normalizeIpcLine(line) {
+    if (line.length >= 2 && line.charCodeAt(0) === 34) {
+        try {
+            const parsed = JSON.parse(line);
+            if (typeof parsed === 'string') return parsed;
+        } catch {}
+    }
+    return line;
+}
+
 // Poll the IPC file: each line is forwarded to the backend onMessage handler.
 let lastIpcOffset = 0;
 setInterval(() => {
@@ -97,7 +109,7 @@ setInterval(() => {
     for (const line of chunk.split('\n')) {
         const trimmed = line.trim();
         if (trimmed) {
-            try { __onMessage(trimmed); } catch (error) { console.error(error); }
+            try { __onMessage(__normalizeIpcLine(trimmed)); } catch (error) { console.error(error); }
         }
     }
 }, 16);

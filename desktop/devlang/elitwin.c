@@ -44,6 +44,17 @@
 
 #define ELIT_EDIT_CAPACITY 8192
 
+/* Window option flag bits shared by win_set_window_flags and
+   webview_set_window_flags (computed by main.dev / shell.dev from payload
+   and createWindow options). */
+#define ELIT_WF_DECORATIONS 1
+#define ELIT_WF_RESIZABLE 2
+#define ELIT_WF_MINIMIZABLE 4
+#define ELIT_WF_MAXIMIZABLE 8
+#define ELIT_WF_CLOSABLE 16
+#define ELIT_WF_ALWAYS_ON_TOP 32
+#define ELIT_WF_DEFAULT (ELIT_WF_DECORATIONS | ELIT_WF_RESIZABLE | ELIT_WF_MINIMIZABLE | ELIT_WF_MAXIMIZABLE | ELIT_WF_CLOSABLE)
+
 #if defined(_WIN32)
 
 
@@ -217,6 +228,53 @@ static void elit_apply_window_icon(HWND hwnd, const char *path) {
     SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)g_winIconSmall);
 }
 
+/* ---- window chrome options (custom title bar support) ---- */
+static int32_t g_winFlags = ELIT_WF_DEFAULT;
+
+/* Structural window style bits for the option flags. With decorations the
+   window is a normal caption frame; without them it becomes a WS_POPUP
+   (custom title bar) window that keeps WS_THICKFRAME resizing when asked. */
+static LONG_PTR elit_window_style_bits(int32_t flags) {
+    LONG_PTR style;
+    if (flags & ELIT_WF_DECORATIONS) {
+        style = WS_OVERLAPPED | WS_CAPTION;
+        if (flags & ELIT_WF_CLOSABLE) style |= WS_SYSMENU;
+        if (flags & ELIT_WF_RESIZABLE) style |= WS_THICKFRAME;
+        if (flags & ELIT_WF_MINIMIZABLE) style |= WS_MINIMIZEBOX;
+        if (flags & ELIT_WF_MAXIMIZABLE) style |= WS_MAXIMIZEBOX;
+    } else {
+        style = WS_POPUP;
+        if (flags & ELIT_WF_RESIZABLE) style |= WS_THICKFRAME;
+        if (flags & ELIT_WF_MINIMIZABLE) style |= WS_MINIMIZEBOX;
+        if (flags & ELIT_WF_MAXIMIZABLE) style |= WS_MAXIMIZEBOX;
+    }
+    return style;
+}
+
+static void elit_apply_window_flags(HWND hwnd, int32_t flags) {
+    LONG_PTR style;
+    if (!hwnd) return;
+    style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+    style &= ~(LONG_PTR)(WS_OVERLAPPED | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX);
+    style |= elit_window_style_bits(flags);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+    SetWindowPos(hwnd, (flags & ELIT_WF_ALWAYS_ON_TOP) ? HWND_TOPMOST : HWND_NOTOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+/* A WS_POPUP (frameless) window maximizes over the taskbar by default;
+   WM_GETMINMAXINFO clamps the maximized rect to the monitor work area. */
+static void elit_fill_max_info(HWND hwnd, MINMAXINFO *mmi) {
+    MONITORINFO mi;
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+        mmi->ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left;
+        mmi->ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top;
+        mmi->ptMaxSize.x = mi.rcWork.right - mi.rcWork.left;
+        mmi->ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top;
+    }
+}
+
 static LRESULT CALLBACK devlang_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -235,6 +293,13 @@ static LRESULT CALLBACK devlang_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 ensure_backbuffer(g_width, g_height);
             }
             return 0;
+        case WM_GETMINMAXINFO: {
+            LRESULT result = DefWindowProcW(hwnd, msg, wp, lp);
+            if (!(g_winFlags & ELIT_WF_DECORATIONS)) {
+                elit_fill_max_info(hwnd, (MINMAXINFO *)lp);
+            }
+            return result;
+        }
         case WM_MOUSEMOVE:
             g_mouseX = (short)LOWORD(lp);
             g_mouseY = (short)HIWORD(lp);
@@ -271,6 +336,7 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     RECT rect;
     WCHAR *titleW = NULL;
     int titleChars;
+    LONG_PTR style;
 
     if (g_hwnd) return 1;
 
@@ -286,18 +352,18 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     g_cursorArrow = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
     g_cursorText = LoadCursorW(NULL, (LPCWSTR)IDC_IBEAM);
 
+    style = elit_window_style_bits(g_winFlags);
     rect.left = 0;
     rect.top = 0;
     rect.right = w;
     rect.bottom = h;
-    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX), FALSE);
+    AdjustWindowRect(&rect, style, FALSE);
 
     titleChars = utf8_to_utf16(title ? title : "", &titleW);
     if (titleChars <= 0) return 0;
 
     g_hwnd = CreateWindowExW(
-        0, wc.lpszClassName, titleW,
-        WS_OVERLAPPEDWINDOW & ~(WS_THICKFRAME | WS_MAXIMIZEBOX),
+        0, wc.lpszClassName, titleW, style,
         CW_USEDEFAULT, CW_USEDEFAULT,
         rect.right - rect.left, rect.bottom - rect.top,
         NULL, NULL, wc.hInstance, NULL);
@@ -307,6 +373,9 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     g_width = w;
     g_height = h;
     ShowWindow(g_hwnd, SW_SHOW);
+    if (g_winFlags & ELIT_WF_ALWAYS_ON_TOP) {
+        SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
     ensure_backbuffer(w, h);
     return 1;
 }
@@ -343,7 +412,14 @@ DEVLANG_API int32_t win_width(void) { return g_width; }
 DEVLANG_API int32_t win_height(void) { return g_height; }
 DEVLANG_API int32_t win_mouse_x(void) { return g_mouseX; }
 DEVLANG_API int32_t win_mouse_y(void) { return g_mouseY; }
-DEVLANG_API int32_t win_mouse_down(void) { return g_mouseDown ? 1 : 0; }
+DEVLANG_API int32_t win_mouse_down(void) {
+    /* the button-up message can be lost (release outside the window, window
+       moved by a press action, OS move loop): fall back to the physical state */
+    if (g_mouseDown && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) {
+        g_mouseDown = 0;
+    }
+    return g_mouseDown ? 1 : 0;
+}
 DEVLANG_API int32_t win_key_pressed(int32_t vk) {
     return (GetAsyncKeyState((int)vk) & 0x8000) ? 1 : 0;
 }
@@ -453,6 +529,50 @@ DEVLANG_API void win_set_title(const char *title) {
 
 DEVLANG_API void win_set_icon(const char *path) {
     if (g_hwnd) elit_apply_window_icon(g_hwnd, path);
+}
+
+DEVLANG_API void win_set_window_flags(int32_t flags) {
+    g_winFlags = flags;
+    if (g_hwnd) elit_apply_window_flags(g_hwnd, flags);
+}
+
+/* Custom-title-bar dragging uses the OS non-client drag loop (the same
+   technique as Tauri/winit: ReleaseCapture + WM_NCLBUTTONDOWN/HTCAPTION). */
+DEVLANG_API void win_start_drag(void) {
+    if (!g_hwnd) return;
+    ReleaseCapture();
+    SendMessageW(g_hwnd, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, 0);
+    /* the OS move loop consumes the button-up message; clear the flag so the
+       next click is seen as a fresh press */
+    g_mouseDown = 0;
+}
+
+DEVLANG_API void win_minimize(void) {
+    if (g_hwnd) ShowWindow(g_hwnd, SW_MINIMIZE);
+}
+
+DEVLANG_API void win_maximize(void) {
+    if (g_hwnd) ShowWindow(g_hwnd, SW_MAXIMIZE);
+}
+
+DEVLANG_API void win_unmaximize(void) {
+    if (g_hwnd) ShowWindow(g_hwnd, SW_RESTORE);
+}
+
+DEVLANG_API void win_set_position(int32_t x, int32_t y) {
+    if (g_hwnd) SetWindowPos(g_hwnd, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+DEVLANG_API void win_set_size(int32_t w, int32_t h) {
+    if (g_hwnd) SetWindowPos(g_hwnd, NULL, 0, 0, w, h, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+DEVLANG_API void win_set_always_on_top(int32_t on) {
+    if (on) g_winFlags |= ELIT_WF_ALWAYS_ON_TOP;
+    else g_winFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+    if (g_hwnd) {
+        SetWindowPos(g_hwnd, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
 }
 
 
@@ -637,6 +757,7 @@ static volatile LONG g_wvShouldClose = 0;
 static void *g_wv2 = NULL;
 static void *g_wv2Ctrl = NULL;
 static volatile LONG g_wvBoundsDirty = 0;
+static volatile LONG g_wvWindowFlags = ELIT_WF_DEFAULT;
 static wchar_t *g_wvPendingUrl = NULL;
 static wchar_t *g_wvPendingHtml = NULL;
 static wchar_t *g_wvInitScript = NULL;
@@ -1016,8 +1137,9 @@ static void shell_sync_controller_bounds(void) {
 static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
+            /* the worker closes the WebView2 controller before destroying the
+               window (destroying the parent first crashes WebView2 teardown) */
             g_wvShouldClose = 1;
-            DestroyWindow(hwnd);
             return 0;
         case WM_DESTROY:
             g_wvShouldClose = 1;
@@ -1032,6 +1154,13 @@ static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 g_wvBoundsDirty = 1;
             }
             return 0;
+        case WM_GETMINMAXINFO: {
+            LRESULT result = DefWindowProcW(hwnd, msg, wp, lp);
+            if (!(g_wvWindowFlags & ELIT_WF_DECORATIONS)) {
+                elit_fill_max_info(hwnd, (MINMAXINFO *)lp);
+            }
+            return result;
+        }
         default:
             return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -1113,6 +1242,14 @@ DEVLANG_API void webview_set_loader(const char *path) {
 #define WV_TASK_SET_TITLE 6
 #define WV_TASK_SET_ICON 7
 #define WV_TASK_RESIZE 8
+#define WV_TASK_SET_FLAGS 9
+#define WV_TASK_DRAG 10
+#define WV_TASK_MINIMIZE 11
+#define WV_TASK_MAXIMIZE 12
+#define WV_TASK_UNMAXIMIZE 13
+#define WV_TASK_SET_POSITION 14
+#define WV_TASK_SET_SIZE 15
+#define WV_TASK_SET_TOPMOST 16
 
 typedef struct WvTask {
     struct WvTask *next;
@@ -1207,6 +1344,61 @@ static void shell_run_task(WvTask *task) {
             MoveWindow(target, 0, 0, task->width, task->height, TRUE);
             shell_sync_controller_bounds();
         }
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_SET_FLAGS) {
+        HWND target = g_wvHwnd;
+        g_wvWindowFlags = task->width;
+        if (target) elit_apply_window_flags(target, task->width);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_DRAG) {
+        HWND target = g_wvHwnd;
+        if (target) {
+            ReleaseCapture();
+            SendMessageW(target, WM_NCLBUTTONDOWN, (WPARAM)HTCAPTION, 0);
+        }
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_MINIMIZE) {
+        HWND target = g_wvHwnd;
+        if (target) ShowWindow(target, SW_MINIMIZE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_MAXIMIZE) {
+        HWND target = g_wvHwnd;
+        if (target) ShowWindow(target, SW_MAXIMIZE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_UNMAXIMIZE) {
+        HWND target = g_wvHwnd;
+        if (target) ShowWindow(target, SW_RESTORE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_SET_POSITION) {
+        HWND target = g_wvHwnd;
+        if (target) SetWindowPos(target, NULL, task->width, task->height, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_SET_SIZE) {
+        HWND target = g_wvHwnd;
+        if (target) SetWindowPos(target, NULL, 0, 0, task->width, task->height, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_SET_TOPMOST) {
+        int on = task->width != 0;
+        HWND target = g_wvHwnd;
+        if (on) g_wvWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
+        else g_wvWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+        if (target) SetWindowPos(target, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         shell_free_task(task);
         return;
     }
@@ -1313,7 +1505,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     rect.top = 0;
     rect.right = params->width;
     rect.bottom = params->height;
-    AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
+    AdjustWindowRect(&rect, elit_window_style_bits(g_wvWindowFlags), FALSE);
 
     titleChars = utf8_to_utf16(params->title ? params->title : "", &titleW);
     if (titleChars <= 0) {
@@ -1324,7 +1516,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     /* WS_VISIBLE at creation: ShowWindow from any host thread inside the
        DevLang runtime process silently terminated the worker thread. */
     g_wvHwnd = CreateWindowExW(0, wc.lpszClassName, titleW,
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
+        elit_window_style_bits(g_wvWindowFlags) | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
         rect.right - rect.left, rect.bottom - rect.top,
         NULL, NULL, wc.hInstance, NULL);
     HeapFree(GetProcessHeap(), 0, titleW);
@@ -1490,6 +1682,38 @@ DEVLANG_API void webview_set_icon(const char *path) {
     shell_push_task(WV_TASK_SET_ICON, path, 0, 0);
 }
 
+DEVLANG_API void webview_set_window_flags(int32_t flags) {
+    shell_push_task(WV_TASK_SET_FLAGS, NULL, flags, 0);
+}
+
+DEVLANG_API void webview_start_drag(void) {
+    shell_push_task(WV_TASK_DRAG, NULL, 0, 0);
+}
+
+DEVLANG_API void webview_minimize(void) {
+    shell_push_task(WV_TASK_MINIMIZE, NULL, 0, 0);
+}
+
+DEVLANG_API void webview_maximize(void) {
+    shell_push_task(WV_TASK_MAXIMIZE, NULL, 0, 0);
+}
+
+DEVLANG_API void webview_unmaximize(void) {
+    shell_push_task(WV_TASK_UNMAXIMIZE, NULL, 0, 0);
+}
+
+DEVLANG_API void webview_set_position(int32_t x, int32_t y) {
+    shell_push_task(WV_TASK_SET_POSITION, NULL, x, y);
+}
+
+DEVLANG_API void webview_set_size(int32_t w, int32_t h) {
+    shell_push_task(WV_TASK_SET_SIZE, NULL, w, h);
+}
+
+DEVLANG_API void webview_set_always_on_top(int32_t on) {
+    shell_push_task(WV_TASK_SET_TOPMOST, NULL, on, 0);
+}
+
 DEVLANG_API void webview_eval(const char *js) {
     shell_push_task(WV_TASK_EVAL, js, 0, 0);
 }
@@ -1520,6 +1744,13 @@ DEVLANG_API void webview_destroy(void) {
             PostMessageW(target, WM_CLOSE, 0, 0);
         }
     }
+    /* Wait for the UI worker to close the controller and destroy the window
+       before the runtime tears the process down. */
+    if (g_wvThread) {
+        WaitForSingleObject(g_wvThread, 3000);
+        CloseHandle(g_wvThread);
+        g_wvThread = NULL;
+    }
 }
 #elif defined(__APPLE__)
 
@@ -1546,6 +1777,10 @@ CFRange CFRangeMake(long location, long length);
 #define ELIT_APP_STYLE 15UL /* titled|closable|miniaturizable|resizable */
 #define ELIT_BACKING 2UL    /* NSBackingStoreBuffered */
 
+static int32_t g_macWindowFlags = ELIT_WF_DEFAULT;
+static unsigned long elit_mac_style_mask(int32_t flags);
+static void elit_mac_poll_drag(void);
+
 static SEL sel(const char *name) { return sel_registerName(name); }
 
 /* per-signature objc_msgSend casts */
@@ -1560,6 +1795,13 @@ static void (*msgv_d)(id, SEL, double) = (void (*)(id, SEL, double))objc_msgSend
 static void (*msgv_ii)(id, SEL, int, int) = (void (*)(id, SEL, int, int))objc_msgSend;
 static id (*msg_rect)(id, SEL, CGRect, unsigned long, long, long) =
     (id (*)(id, SEL, CGRect, unsigned long, long, long))objc_msgSend;
+
+static void (*msgv_ul)(id, SEL, unsigned long) = (void (*)(id, SEL, unsigned long))objc_msgSend;
+static void (*msgv_l)(id, SEL, long) = (void (*)(id, SEL, long))objc_msgSend;
+static long (*msgl0)(id, SEL) = (long (*)(id, SEL))objc_msgSend;
+static signed char (*msgb0)(id, SEL) = (signed char (*)(id, SEL))objc_msgSend;
+static void (*msgv_pt)(id, SEL, CGPoint) = (void (*)(id, SEL, CGPoint))objc_msgSend;
+static void (*msgv_sz)(id, SEL, CGSize) = (void (*)(id, SEL, CGSize))objc_msgSend;
 
 static void (*msgv_2o)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
 static void (*msgv_1o)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
@@ -1732,7 +1974,7 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
 
     g_hwnd = msg_rect((id)objc_getClass("NSWindow"),
         sel("initWithContentRect:styleMask:backing:defer:"),
-        cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
+        cg_make(0, 0, w, h), elit_mac_style_mask(g_macWindowFlags), ELIT_BACKING, 0);
     msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
     g_content = msg0(g_hwnd, sel("contentView"));
 
@@ -1808,6 +2050,7 @@ DEVLANG_API int32_t win_key_pressed(int32_t vk) {
 
 DEVLANG_API void win_pump(void) {
     g_frameEnter = 0;
+    elit_mac_poll_drag();
     /* run the current run loop mode briefly so AppKit events flow */
     {
         id runLoop = msg0((id)objc_getClass("NSRunLoop"), sel("currentRunLoop"));
@@ -2019,6 +2262,107 @@ static void elit_apply_app_icon(const char *path) {
     if (app) msgv1(app, sel("setApplicationIconImage:"), image);
 }
 
+/* ---- window chrome options (custom title bar support) ---- */
+static id g_dragWindow = NULL;
+static CGPoint g_dragStartMouse;
+static CGPoint g_dragStartOrigin;
+
+/* NSWindowStyleMask bits: titled=1, closable=2, miniaturizable=4, resizable=8 */
+static unsigned long elit_mac_style_mask(int32_t flags) {
+    unsigned long mask = 0;
+    if (flags & ELIT_WF_DECORATIONS) {
+        mask |= 1UL;
+        if (flags & ELIT_WF_CLOSABLE) mask |= 2UL;
+        if (flags & ELIT_WF_MINIMIZABLE) mask |= 4UL;
+        if (flags & ELIT_WF_RESIZABLE) mask |= 8UL;
+    } else if (flags & ELIT_WF_RESIZABLE) {
+        mask |= 8UL; /* borderless but resizable */
+    }
+    return mask;
+}
+
+static void elit_apply_mac_window_flags(id window, int32_t flags) {
+    if (!window) return;
+    g_macWindowFlags = flags;
+    msgv_ul(window, sel("setStyleMask:"), elit_mac_style_mask(flags));
+    /* NSFloatingWindowLevel = 3, NSNormalWindowLevel = 0 */
+    msgv_l(window, sel("setLevel:"), (flags & ELIT_WF_ALWAYS_ON_TOP) ? 3L : 0L);
+}
+
+/* Custom-title-bar dragging: remember the pointer and window origin, then
+   follow the pointer from the pump loop while the primary button is down. */
+static void elit_mac_start_drag(id window) {
+    if (!window) return;
+    g_dragWindow = window;
+    g_dragStartMouse = msgpt((id)objc_getClass("NSEvent"), sel("mouseLocation"));
+    g_dragStartOrigin = msgrect(window, sel("frame")).origin;
+}
+
+static void elit_mac_poll_drag(void) {
+    CGPoint mouse, origin;
+    if (!g_dragWindow) return;
+    if ((msgl0((id)objc_getClass("NSEvent"), sel("pressedMouseButtons")) & 1L) == 0) {
+        g_dragWindow = NULL;
+        return;
+    }
+    mouse = msgpt((id)objc_getClass("NSEvent"), sel("mouseLocation"));
+    origin.x = g_dragStartOrigin.x + (mouse.x - g_dragStartMouse.x);
+    origin.y = g_dragStartOrigin.y + (mouse.y - g_dragStartMouse.y);
+    msgv_pt(g_dragWindow, sel("setFrameOrigin:"), origin);
+}
+
+static void elit_mac_set_position(id window, int32_t x, int32_t y) {
+    CGRect frame, screen;
+    if (!window) return;
+    frame = msgrect(window, sel("frame"));
+    screen = msgrect(msg0((id)objc_getClass("NSScreen"), sel("mainScreen")), sel("frame"));
+    frame.origin.x = x;
+    frame.origin.y = screen.size.height - y - frame.size.height;
+    msgv_pt(window, sel("setFrameOrigin:"), frame.origin);
+}
+
+static void elit_mac_set_size(id window, int32_t w, int32_t h) {
+    CGSize size;
+    if (!window) return;
+    size.width = w;
+    size.height = h;
+    msgv_sz(window, sel("setContentSize:"), size);
+}
+
+DEVLANG_API void win_set_window_flags(int32_t flags) {
+    elit_apply_mac_window_flags(g_hwnd, flags);
+}
+
+DEVLANG_API void win_start_drag(void) {
+    elit_mac_start_drag(g_hwnd);
+}
+
+DEVLANG_API void win_minimize(void) {
+    if (g_hwnd) msgv1(g_hwnd, sel("miniaturize:"), NULL);
+}
+
+DEVLANG_API void win_maximize(void) {
+    if (g_hwnd && !msgb0(g_hwnd, sel("isZoomed"))) msgv1(g_hwnd, sel("zoom:"), NULL);
+}
+
+DEVLANG_API void win_unmaximize(void) {
+    if (g_hwnd && msgb0(g_hwnd, sel("isZoomed"))) msgv1(g_hwnd, sel("zoom:"), NULL);
+}
+
+DEVLANG_API void win_set_position(int32_t x, int32_t y) {
+    elit_mac_set_position(g_hwnd, x, y);
+}
+
+DEVLANG_API void win_set_size(int32_t w, int32_t h) {
+    elit_mac_set_size(g_hwnd, w, h);
+}
+
+DEVLANG_API void win_set_always_on_top(int32_t on) {
+    if (on) g_macWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
+    else g_macWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+    if (g_hwnd) msgv_l(g_hwnd, sel("setLevel:"), on ? 3L : 0L);
+}
+
 DEVLANG_API void win_set_title(const char *title) {
     if (g_hwnd) {
         msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
@@ -2126,7 +2470,7 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
 
     g_wvWindow = msg_rect((id)objc_getClass("NSWindow"),
         sel("initWithContentRect:styleMask:backing:defer:"),
-        cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
+        cg_make(0, 0, w, h), elit_mac_style_mask(g_macWindowFlags), ELIT_BACKING, 0);
     msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title ? title : ""));
     {
         id content = msg0(g_wvWindow, sel("contentView"));
@@ -2189,12 +2533,7 @@ DEVLANG_API void webview_init_script(const char *script) {
 }
 
 DEVLANG_API void webview_resize(int32_t w, int32_t h) {
-    if (g_wvWindow) {
-        id content = msg0(g_wvWindow, sel("contentView"));
-        id frameNSValue = msg0(content, sel("frame"));
-        (void)frameNSValue;
-        msgv_ii(g_wvWindow, sel("setContentSize:"), w, h);
-    }
+    elit_mac_set_size(g_wvWindow, w, h);
 }
 
 DEVLANG_API void webview_set_title(const char *title) {
@@ -2205,6 +2544,40 @@ DEVLANG_API void webview_set_title(const char *title) {
 
 DEVLANG_API void webview_set_icon(const char *path) {
     elit_apply_app_icon(path);
+}
+
+DEVLANG_API void webview_set_window_flags(int32_t flags) {
+    elit_apply_mac_window_flags(g_wvWindow, flags);
+}
+
+DEVLANG_API void webview_start_drag(void) {
+    elit_mac_start_drag(g_wvWindow);
+}
+
+DEVLANG_API void webview_minimize(void) {
+    if (g_wvWindow) msgv1(g_wvWindow, sel("miniaturize:"), NULL);
+}
+
+DEVLANG_API void webview_maximize(void) {
+    if (g_wvWindow && !msgb0(g_wvWindow, sel("isZoomed"))) msgv1(g_wvWindow, sel("zoom:"), NULL);
+}
+
+DEVLANG_API void webview_unmaximize(void) {
+    if (g_wvWindow && msgb0(g_wvWindow, sel("isZoomed"))) msgv1(g_wvWindow, sel("zoom:"), NULL);
+}
+
+DEVLANG_API void webview_set_position(int32_t x, int32_t y) {
+    elit_mac_set_position(g_wvWindow, x, y);
+}
+
+DEVLANG_API void webview_set_size(int32_t w, int32_t h) {
+    elit_mac_set_size(g_wvWindow, w, h);
+}
+
+DEVLANG_API void webview_set_always_on_top(int32_t on) {
+    if (on) g_macWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
+    else g_macWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+    if (g_wvWindow) msgv_l(g_wvWindow, sel("setLevel:"), on ? 3L : 0L);
 }
 
 DEVLANG_API void webview_eval(const char *js) {
@@ -2389,6 +2762,19 @@ void gtk_window_set_title(GtkWindow *window, const char *title);
 int gtk_window_set_icon_from_file(GtkWindow *window, const char *filename, void **err);
 void gtk_window_set_default_size(GtkWindow *window, int width, int height);
 void gtk_window_set_resizable(GtkWindow *window, int resizable);
+void gtk_window_set_decorated(GtkWindow *window, int setting);
+void gtk_window_set_deletable(GtkWindow *window, int setting);
+void gtk_window_set_keep_above(GtkWindow *window, int setting);
+void gtk_window_maximize(GtkWindow *window);
+void gtk_window_unmaximize(GtkWindow *window);
+void gtk_window_iconify(GtkWindow *window);
+void gtk_window_move(GtkWindow *window, int x, int y);
+void gtk_window_resize(GtkWindow *window, int width, int height);
+void gtk_window_begin_move_drag(GtkWindow *window, int button, int root_x, int root_y, unsigned int timestamp);
+void *gdk_display_get_default(void);
+void *gdk_display_get_default_seat(void *display);
+void *gdk_seat_get_pointer(void *seat);
+int gdk_device_get_position(void *device, void **screen, int *x, int *y);
 GtkWidget *gtk_drawing_area_new(void);
 void gtk_container_add(GtkContainer *container, GtkWidget *widget);
 void gtk_widget_show_all(GtkWidget *widget);
@@ -2604,6 +2990,31 @@ static void select_font(int32_t size, cairo_t *cr) {
     }
 }
 
+/* ---- window chrome options (custom title bar support) ---- */
+static int32_t g_gtkWindowFlags = ELIT_WF_DEFAULT;
+
+static void elit_apply_gtk_flags(GtkWidget *widget, int32_t flags) {
+    if (!widget) return;
+    gtk_window_set_decorated((GtkWindow *)widget, (flags & ELIT_WF_DECORATIONS) ? 1 : 0);
+    gtk_window_set_resizable((GtkWindow *)widget, (flags & ELIT_WF_RESIZABLE) ? 1 : 0);
+    gtk_window_set_deletable((GtkWindow *)widget, (flags & ELIT_WF_CLOSABLE) ? 1 : 0);
+    gtk_window_set_keep_above((GtkWindow *)widget, (flags & ELIT_WF_ALWAYS_ON_TOP) ? 1 : 0);
+}
+
+static void elit_gtk_start_drag(GtkWidget *widget) {
+    void *display;
+    void *seat;
+    void *pointer;
+    int x = 0, y = 0;
+    if (!widget) return;
+    display = gdk_display_get_default();
+    seat = display ? gdk_display_get_default_seat(display) : NULL;
+    pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+    if (!pointer) return;
+    if (!gdk_device_get_position(pointer, NULL, &x, &y)) return;
+    gtk_window_begin_move_drag((GtkWindow *)widget, 1, x, y, 0); /* GDK_CURRENT_TIME */
+}
+
 DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     int argc = 0;
     char **argv = NULL;
@@ -2613,7 +3024,7 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     g_hwnd = (GtkWidget *)gtk_window_new(0); /* GTK_WINDOW_TOPLEVEL */
     gtk_window_set_title((GtkWindow *)g_hwnd, title ? title : "");
     gtk_window_set_default_size((GtkWindow *)g_hwnd, w, h);
-    gtk_window_set_resizable((GtkWindow *)g_hwnd, 1);
+    elit_apply_gtk_flags(g_hwnd, g_gtkWindowFlags);
 
     g_drawArea = gtk_drawing_area_new();
     gtk_container_add((GtkContainer *)g_hwnd, g_drawArea);
@@ -2795,6 +3206,41 @@ DEVLANG_API void win_set_icon(const char *path) {
     if (g_hwnd && path && path[0]) {
         gtk_window_set_icon_from_file((GtkWindow *)g_hwnd, path, NULL);
     }
+}
+
+DEVLANG_API void win_set_window_flags(int32_t flags) {
+    g_gtkWindowFlags = flags;
+    elit_apply_gtk_flags(g_hwnd, flags);
+}
+
+DEVLANG_API void win_start_drag(void) {
+    elit_gtk_start_drag(g_hwnd);
+}
+
+DEVLANG_API void win_minimize(void) {
+    if (g_hwnd) gtk_window_iconify((GtkWindow *)g_hwnd);
+}
+
+DEVLANG_API void win_maximize(void) {
+    if (g_hwnd) gtk_window_maximize((GtkWindow *)g_hwnd);
+}
+
+DEVLANG_API void win_unmaximize(void) {
+    if (g_hwnd) gtk_window_unmaximize((GtkWindow *)g_hwnd);
+}
+
+DEVLANG_API void win_set_position(int32_t x, int32_t y) {
+    if (g_hwnd) gtk_window_move((GtkWindow *)g_hwnd, x, y);
+}
+
+DEVLANG_API void win_set_size(int32_t w, int32_t h) {
+    if (g_hwnd) gtk_window_resize((GtkWindow *)g_hwnd, w, h);
+}
+
+DEVLANG_API void win_set_always_on_top(int32_t on) {
+    if (on) g_gtkWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
+    else g_gtkWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+    if (g_hwnd) gtk_window_set_keep_above((GtkWindow *)g_hwnd, on ? 1 : 0);
 }
 
 DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -2992,6 +3438,41 @@ DEVLANG_API void webview_set_icon(const char *path) {
     if (g_wvWindow && path && path[0]) {
         gtk_window_set_icon_from_file((GtkWindow *)g_wvWindow, path, NULL);
     }
+}
+
+DEVLANG_API void webview_set_window_flags(int32_t flags) {
+    g_gtkWindowFlags = flags;
+    elit_apply_gtk_flags(g_wvWindow, flags);
+}
+
+DEVLANG_API void webview_start_drag(void) {
+    elit_gtk_start_drag(g_wvWindow);
+}
+
+DEVLANG_API void webview_minimize(void) {
+    if (g_wvWindow) gtk_window_iconify((GtkWindow *)g_wvWindow);
+}
+
+DEVLANG_API void webview_maximize(void) {
+    if (g_wvWindow) gtk_window_maximize((GtkWindow *)g_wvWindow);
+}
+
+DEVLANG_API void webview_unmaximize(void) {
+    if (g_wvWindow) gtk_window_unmaximize((GtkWindow *)g_wvWindow);
+}
+
+DEVLANG_API void webview_set_position(int32_t x, int32_t y) {
+    if (g_wvWindow) gtk_window_move((GtkWindow *)g_wvWindow, x, y);
+}
+
+DEVLANG_API void webview_set_size(int32_t w, int32_t h) {
+    if (g_wvWindow) gtk_window_resize((GtkWindow *)g_wvWindow, w, h);
+}
+
+DEVLANG_API void webview_set_always_on_top(int32_t on) {
+    if (on) g_gtkWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
+    else g_gtkWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
+    if (g_wvWindow) gtk_window_set_keep_above((GtkWindow *)g_wvWindow, on ? 1 : 0);
 }
 
 DEVLANG_API void webview_eval(const char *js) {

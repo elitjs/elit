@@ -102,7 +102,16 @@ export interface DesktopNativeWindowOptions {
     title: string;
     width: number;
     height: number;
+    x?: number;
+    y?: number;
     center: boolean;
+    maximized?: boolean;
+    decorations?: boolean;
+    resizable?: boolean;
+    minimizable?: boolean;
+    maximizable?: boolean;
+    closable?: boolean;
+    alwaysOnTop?: boolean;
     icon?: string;
     autoClose?: boolean;
 }

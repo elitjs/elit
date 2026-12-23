@@ -12,7 +12,17 @@ export interface DesktopRenderOptions {
     title?: string;
     width?: number;
     height?: number;
+    x?: number;
+    y?: number;
     center?: boolean;
+    maximized?: boolean;
+    /** Set false for a borderless window with an app-drawn title bar. */
+    decorations?: boolean;
+    resizable?: boolean;
+    minimizable?: boolean;
+    maximizable?: boolean;
+    closable?: boolean;
+    alwaysOnTop?: boolean;
     icon?: string;
     autoClose?: boolean;
     interactionOutput?: DesktopInteractionOutputOptions;
