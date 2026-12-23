@@ -44,8 +44,9 @@
 #define DEVLANG_API
 #endif
 
-#if defined(_WIN32)
 #define ELIT_EDIT_CAPACITY 8192
+
+#if defined(_WIN32)
 
 
 
@@ -1425,13 +1426,11 @@ DEVLANG_API void webview_destroy(void) {
 #include <stdio.h>
 #include <stdlib.h>
 
-typedef void *id;
-typedef void *SEL;
-typedef void *IMP;
 typedef struct { double x, y; } CGPoint;
 typedef struct { double width, height; } CGSize;
 typedef struct { CGPoint origin; CGSize size; } CGRect;
 typedef struct { long location, length; } CFRange;
+CFRange CFRangeMake(long location, long length);
 
 #define ELIT_APP_STYLE 15UL /* titled|closable|miniaturizable|resizable */
 #define ELIT_BACKING 2UL    /* NSBackingStoreBuffered */
@@ -1441,6 +1440,9 @@ static SEL sel(const char *name) { return sel_registerName(name); }
 /* per-signature objc_msgSend casts */
 static id (*msg0)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
 static id (*msg1)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+static CGPoint (*msgpt)(id, SEL) = (CGPoint (*)(id, SEL))objc_msgSend;
+static CGRect (*msgrect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
+static id (*msgrect_id)(id, SEL, CGRect, id) = (id (*)(id, SEL, CGRect, id))objc_msgSend;
 static void (*msgv1)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
 static void (*msgv_cg)(id, SEL, id, CGPoint) = (void (*)(id, SEL, id, CGPoint))objc_msgSend;
 static void (*msgv_d)(id, SEL, double) = (void (*)(id, SEL, double))objc_msgSend;
@@ -1492,6 +1494,7 @@ static id g_wvConfig = NULL;
 static int g_wvReady = 0;
 static int g_wvShouldClose = 0;
 static int g_wvPendingInit = 0;
+static id g_wvUcm = NULL;
 static char g_wvMessages[64][4096];
 static int g_wvMsgHead = 0;
 static int g_wvMsgCount = 0;
@@ -1509,6 +1512,7 @@ static void shell_store_message(const char *utf8) {
 
 /* CoreText / CoreFoundation symbols resolve lazily (dynamic_lookup). */
 typedef const void *CFTypeRef;
+typedef const void *CFStringRef;
 typedef struct { const void *_ctors; } *CFAttributedStringRef;
 typedef const void *CTFontRef;
 typedef const void *CTLineRef;
@@ -1533,34 +1537,33 @@ id CFStringCreateWithCString2(void *alloc, const char *bytes, unsigned long enco
    - (void)userContentController:(id)uc didReceiveScriptMessage:(id)msg */
 static void elit_msg_handler_imp(id self, SEL _cmd, id controller, id message) {
     (void)self; (void)controller;
-    id body = msg1(message, sel("body"));
-    id desc = msg1(body, sel("description"));
-    const char *raw = (const char *)msg1(desc, sel("UTF8String"));
+    id body = msg0(message, sel("body"));
+    id desc = msg0(body, sel("description"));
+    const char *raw = (const char *)msg0(desc, sel("UTF8String"));
     if (raw) shell_store_message(raw);
 }
 
 static id elit_event_handler_imp(id self, SEL _cmd, id event) {
     (void)self; (void)_cmd;
     /* NSEvent types: keyDown=10, keyUp=11, mouseMoved=5, leftMouseDown=1, leftMouseUp=2 */
-    long type = (long)(long)msg1(event, sel("type"));
-    CGPoint loc = *(CGPoint *)&msg1(event, sel("locationInWindow"));
+    long type = (long)(long)msg0(event, sel("type"));
+    CGPoint loc = msgpt(event, sel("locationInWindow"));
     /* location is in window coords (bottom-left origin) — convert to top-left later */
     if (type == 5 || type == 1 || type == 2) {
-        id window = msg1(event, sel("window"));
+        id window = msg0(event, sel("window"));
         if (window) {
-            id contentView = msg1(window, sel("contentView"));
-            id frame = msg1(contentView, sel("frame"));
-            CGRect *fr = (CGRect *)&frame;
+            id contentView = msg0(window, sel("contentView"));
+            CGRect fr = msgrect(contentView, sel("frame"));
             g_mouseX = (int)loc.x;
-            g_mouseY = (int)(fr->size.height - loc.y);
+            g_mouseY = (int)(fr.size.height - loc.y);
         }
         if (type == 1) g_mouseDown = 1;
         if (type == 2) g_mouseDown = 0;
     } else if (type == 10 || type == 11) {
         int pressed = (type == 10);
-        id chars = msg1(event, sel("characters"));
-        const char *utf8 = (const char *)msg1(chars, sel("UTF8String"));
-        unsigned long keycodes = (unsigned long)(unsigned long)msg1(event, sel("keyCode"));
+        id chars = msg0(event, sel("characters"));
+        const char *utf8 = (const char *)msg0(chars, sel("UTF8String"));
+        unsigned long keycodes = (unsigned long)(unsigned long)msg0(event, sel("keyCode"));
         (void)keycodes;
         if (utf8 && utf8[0]) {
             unsigned char c = (unsigned char)utf8[0];
@@ -1612,7 +1615,7 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     elit_ensure_classes();
     if (g_hwnd) return 1;
 
-    g_app = msg1((id)objc_getClass("NSApplication"), sel("sharedApplication"));
+    g_app = msg0((id)objc_getClass("NSApplication"), sel("sharedApplication"));
     /* NSApplicationActivationPolicyRegular = 0 */
     msgv1(g_app, sel("setActivationPolicy:"), (id)0);
 
@@ -1620,11 +1623,11 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
         sel("initWithContentRect:styleMask:backing:defer:"),
         cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
     msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
-    g_content = msg1(g_hwnd, sel("contentView"));
+    g_content = msg0(g_hwnd, sel("contentView"));
 
     /* frame image view fills the content view */
     {
-        id frame = msg1(g_content, sel("frame"));
+        id frame = msg0(g_content, sel("frame"));
         CGRect *fr = (CGRect *)&frame;
         g_imgView = msg_rect((id)objc_getClass("NSImageView"),
             sel("initWithFrame:"), *fr, 0, 0, 0);
@@ -1640,11 +1643,11 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     /* event monitors (mouse + keys) */
     {
         id handlerCls = (id)g_eventHandlerClass;
-        id handler = msg1(handlerCls, sel("new"));
+        id handler = msg0(handlerCls, sel("new"));
         /* NSEventTypeMask: keyDown 1<<10, keyUp 1<<11, mouseMoved 1<<5, leftMouseDown 1<<1, leftMouseUp 1<<2 */
         unsigned long mask = (1UL << 10) | (1UL << 11) | (1UL << 5) | (1UL << 1) | (1UL << 2);
         id evtCls = (id)objc_getClass("NSEvent");
-        id maskNum = msg1(evtCls, sel("withMaskHelper:")) ? NULL : NULL;
+        id maskNum = msg0(evtCls, sel("withMaskHelper:")) ? NULL : NULL;
         (void)maskNum;
         /* addLocalMonitorForEventsMatchingMask:handler: takes the mask as an
            NSUInteger argument */
@@ -1696,9 +1699,9 @@ DEVLANG_API void win_pump(void) {
     g_frameEnter = 0;
     /* run the current run loop mode briefly so AppKit events flow */
     {
-        id runLoop = msg1((id)objc_getClass("NSRunLoop"), sel("currentRunLoop"));
+        id runLoop = msg0((id)objc_getClass("NSRunLoop"), sel("currentRunLoop"));
         id dateCls = (id)objc_getClass("NSDate");
-        id distant = msg1(dateCls, sel("distantPast"));
+        id distant = msg0(dateCls, sel("distantPast"));
         /* runMode:beforeDate: */
         void (*runMode)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
         runMode(runLoop, sel("runMode:beforeDate:"), (id)nsstring("kCFRunLoopDefaultMode"), distant);
@@ -1778,7 +1781,6 @@ extern void CGContextTranslateCTM(void *ctx, double x, double y);
 extern void CGContextScaleCTM(void *ctx, double sx, double sy);
 extern void *CGBitmapContextCreateImage(void *ctx);
 extern void CGContextSetTextPosition(void *ctx, double x, double y);
-extern void CGContextSetTextMatrix(void *ctx, void *matrix);
 
 DEVLANG_API void win_begin_frame(void) {
     elit_backbuffer(g_width, g_height);
@@ -1789,7 +1791,7 @@ DEVLANG_API void win_end_frame(void) {
     {
         void *image = CGBitmapContextCreateImage(g_bmpCtx);
         id nsImage = msg_rect((id)objc_getClass("NSImage"),
-            sel("initWithCGImage:size:"), (id)image, cg_make(0, 0, g_width, g_height), 0, 0, 0);
+            sel("initWithCGImage:size:"), (id)image, cg_make(0, 0, g_width, g_height), 0, 0);
         msgv1(g_imgView, sel("setImage:"), nsImage);
         /* NSImage copied by setImage — release ours */
         void (*release)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
@@ -1984,24 +1986,24 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
         return 1;
     }
 
-    g_wvConfig = msg1((id)objc_getClass("WKWebViewConfiguration"), sel("new"));
+    g_wvConfig = msg0((id)objc_getClass("WKWebViewConfiguration"), sel("new"));
     {
-        id ucc = msg1(g_wvConfig, sel("userContentController"));
+        id ucc = msg0(g_wvConfig, sel("userContentController"));
         id handler = msg1((id)g_wvHandlerClass, sel("new"));
         msgv_cg(ucc, sel("addScriptMessageHandler:name:"), handler, (id)nsstring("elit"));
         g_wvUcm = ucc;
     }
 
-    g_wvView = msg_rect((id)objc_getClass("WKWebView"),
-        sel("initWithFrame:configuration:"), cg_make(0, 0, w, h), (id)g_wvConfig, 0, 0, 0);
+    g_wvView = msgrect_id((id)objc_getClass("WKWebView"),
+        sel("initWithFrame:configuration:"), cg_make(0, 0, w, h), (id)g_wvConfig);
 
     g_wvWindow = msg_rect((id)objc_getClass("NSWindow"),
         sel("initWithContentRect:styleMask:backing:defer:"),
         cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
     msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title ? title : ""));
     {
-        id content = msg1(g_wvWindow, sel("contentView"));
-        msgv_cg(content, sel("addSubview:"), g_wvView, (id)0, NULL);
+        id content = msg0(g_wvWindow, sel("contentView"));
+        msgv_1o(content, sel("addSubview:"), g_wvView);
         /* resize with the window */
         msgv1(g_wvView, sel("setAutoresizingMask:"), (id)(long)18UL);
     }
@@ -2061,8 +2063,8 @@ DEVLANG_API void webview_init_script(const char *script) {
 
 DEVLANG_API void webview_resize(int32_t w, int32_t h) {
     if (g_wvWindow) {
-        id content = msg1(g_wvWindow, sel("contentView"));
-        id frameNSValue = msg1(content, sel("frame"));
+        id content = msg0(g_wvWindow, sel("contentView"));
+        id frameNSValue = msg0(content, sel("frame"));
         (void)frameNSValue;
         msgv_ii(g_wvWindow, sel("setContentSize:"), w, h);
     }
@@ -2152,9 +2154,48 @@ typedef struct _WebKitUserContentManager WebKitUserContentManager;
 typedef struct _WebKitJavascriptResult WebKitJavascriptResult;
 typedef struct _WebKitUserScript WebKitUserScript;
 typedef struct _JSCValue JSCValue;
-typedef struct _GdkEventKey GdkEventKey;
-typedef struct _GdkEventMotion GdkEventMotion;
-typedef struct _GdkEventButton GdkEventButton;
+/* GDK3 event layouts (field order from gdkevents.h) */
+typedef struct _GdkEventKey {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    unsigned int state;
+    unsigned int keyval;
+    int length;
+    char *string;
+    unsigned short hardware_keycode;
+    unsigned char group;
+    unsigned int is_modifier;
+} GdkEventKey;
+typedef struct _GdkEventMotion {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    double x;
+    double y;
+    double *axes;
+    unsigned int state;
+    short is_hint;
+    void *device;
+    double x_root;
+    double y_root;
+} GdkEventMotion;
+typedef struct _GdkEventButton {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    double x;
+    double y;
+    double *axes;
+    unsigned int state;
+    unsigned int button;
+    void *device;
+    double x_root;
+    double y_root;
+} GdkEventButton;
 
 typedef void *GObject;
 typedef void *GdkWindow;
