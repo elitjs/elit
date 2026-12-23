@@ -32,6 +32,7 @@ extern fn webview_set_title(title: str) void
 extern fn webview_set_icon(path: str) void
 extern fn webview_set_window_flags(flags: i32) void
 extern fn webview_start_drag() void
+extern fn webview_start_resize(edge: i32) void
 extern fn webview_minimize() void
 extern fn webview_maximize() void
 extern fn webview_unmaximize() void
@@ -167,7 +168,16 @@ fn apply_command(app App, line str) Applied {
 
     if cmd == "createWindow" {
         // Expose the webview IPC bridge before the page posts desktop:ready. 
-        webview_init_script("window.ipc = window.chrome && window.chrome.webview ? window.chrome.webview : undefined; if (window.ipc) { window.ipc.postMessage(JSON.stringify({shellInit: true})); }")
+        let ipcScript = "window.ipc = window.chrome && window.chrome.webview ? window.chrome.webview : undefined; if (window.ipc) { window.ipc.postMessage(JSON.stringify({shellInit: true})); }"
+        // Frame edges: WebView2 child windows hide the parent edge hit-test, so
+        // frameless resizable pages probe the 6px border in JS and ask the
+        // shell (__elit_resize:<dir>) to start the OS resize loop.
+        let edgeScript = " (function(){var edgeSize=6;document.addEventListener('mousedown',function(e){if(e.button!==0)return;var x=e.clientX,y=e.clientY,w=window.innerWidth,h=window.innerHeight;var dir='';if(y<edgeSize&&x<edgeSize)dir='top-left';else if(y<edgeSize&&x>=w-edgeSize)dir='top-right';else if(y>=h-edgeSize&&x<edgeSize)dir='bottom-left';else if(y>=h-edgeSize&&x>=w-edgeSize)dir='bottom-right';else if(x<edgeSize)dir='left';else if(x>=w-edgeSize)dir='right';else if(y<edgeSize)dir='top';else if(y>=h-edgeSize)dir='bottom';if(dir&&window.ipc){e.preventDefault();e.stopPropagation();window.ipc.postMessage('__elit_resize:'+dir);}},true);})();"
+        let initScript = ipcScript
+        if !member_bool(opts, "decorations", true) && member_bool(opts, "resizable", true) {
+            initScript = ipcScript + edgeScript
+        }
+        webview_init_script(initScript)
         let title = member_str(opts, "title", app.baseTitle)
         let width = member_num(opts, "width", 900.0)
         let height = member_num(opts, "height", 600.0)
@@ -313,7 +323,18 @@ fn forward_webview_messages(app App) App {
     unsafe {
     let message = webview_pop_message()
     while message != "" {
-        if app.ipcFile != "" {
+        if strings.contains(message, "__elit_resize:") {
+            let edge = 0
+            if strings.contains(message, "top-left") { edge = 4 }
+            else if strings.contains(message, "top-right") { edge = 5 }
+            else if strings.contains(message, "bottom-left") { edge = 6 }
+            else if strings.contains(message, "bottom-right") { edge = 7 }
+            else if strings.contains(message, "left") { edge = 0 }
+            else if strings.contains(message, "right") { edge = 1 }
+            else if strings.contains(message, "top") { edge = 2 }
+            else if strings.contains(message, "bottom") { edge = 3 }
+            webview_start_resize(edge as i32)
+        } else if app.ipcFile != "" {
             fs.appendFileSync(app.ipcFile, message + "\n")
         }
         message = webview_pop_message()

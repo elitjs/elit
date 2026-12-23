@@ -65,10 +65,14 @@ Window chrome (custom title bars): `win_set_window_flags` /
 `ELIT_WF_CLOSABLE`, `ELIT_WF_ALWAYS_ON_TOP`; default all but always-on-top).
 With decorations cleared the Win32 window becomes `WS_POPUP` (keeping
 `WS_THICKFRAME` when resizable, with `WM_GETMINMAXINFO` clamping maximize to
-the monitor work area), Linux GTK clears `gtk_window_set_decorated`, macOS
-drops `NSWindowStyleMaskTitled`. Window operations: `*_start_drag` (Win32
-`ReleaseCapture` + `WM_NCLBUTTONDOWN/HTCAPTION`; Linux
-`gtk_window_begin_move_drag`; macOS pointer-follow loop in the pump),
+the monitor work area) and the non-client frame is removed entirely:
+`WM_NCCALCSIZE` returns 0 so the client area covers the whole window rect
+(edge to edge, no border) while `WM_NCHITTEST` restores resize handles along
+the outer frame. Linux GTK clears `gtk_window_set_decorated`, macOS drops
+`NSWindowStyleMaskTitled`. Window operations: `*_start_drag` and
+`*_start_resize` (Win32 `ReleaseCapture` + `WM_NCLBUTTONDOWN` with
+`HTCAPTION`/`HTLEFT...`; Linux `gtk_window_begin_move_drag` /
+`gtk_window_begin_resize_drag`; macOS pointer-follow loops in the pump),
 `*_minimize`, `*_maximize`, `*_unmaximize`, `*_set_position`, `*_set_size`,
 `*_set_always_on_top`.
 
@@ -83,14 +87,20 @@ the same route the chrome buttons use for `windowMinimize()`,
 `windowMaximize()`, `windowUnmaximize()`, `windowSetAlwaysOnTop(v)`,
 `windowSetPosition(x, y)`, `windowSetSize(w, h)` and `windowQuit()`.
 wag-shim unwraps the JSON string around page messages so `onMessage` sees the
-plain text.
+plain text. Frameless resizable pages also get an injected edge probe: a
+`mousedown` within 6px of the frame posts `__elit_resize:<dir>`, which
+shell.dev intercepts (never forwarded to the app) to start the OS resize loop
+via `webview_start_resize` — the WebView2 child window covers the parent
+window's own edge hit-testing, so this JS probe is what keeps borderless
+resizing working in hybrid mode.
 
 Native: payload `window` accepts `decorations`, `resizable`, `minimizable`,
 `maximizable`, `closable`, `alwaysOnTop`/`always_on_top`, `x`, `y`,
 `maximized`. Mark any element with the `nativeDrag` prop to make its box a
 drag region, and wire buttons to the built-in actions `desktop:minimize`,
 `desktop:maximize`, `desktop:unmaximize`, `desktop:close` (same as
-`desktop:quit`).
+`desktop:quit`). Native resize edges come from the window's own
+`WM_NCHITTEST`, and `width`/`height` are the outer window size when frameless.
 
 ## Interaction contract (parity with the Rust host)
 

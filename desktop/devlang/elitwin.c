@@ -275,6 +275,57 @@ static void elit_fill_max_info(HWND hwnd, MINMAXINFO *mmi) {
     }
 }
 
+/* Frameless resizable windows drop the non-client frame completely
+   (WM_NCCALCSIZE returns 0 so the client area covers the whole window rect);
+   WM_NCHITTEST restores the resize handles along the outer edge. */
+static LRESULT elit_frameless_hit_test(HWND hwnd, LPARAM lp) {
+    POINT pt;
+    RECT wr;
+    int border;
+    int left, right, top, bottom;
+    if (IsZoomed(hwnd)) return HTCLIENT;
+    pt.x = (int)(short)LOWORD(lp);
+    pt.y = (int)(short)HIWORD(lp);
+    if (!GetWindowRect(hwnd, &wr)) return HTCLIENT;
+    border = GetSystemMetrics(SM_CXFRAME);
+    if (border < 4) border = 4;
+    if (border > 12) border = 12;
+    left = pt.x < wr.left + border;
+    right = pt.x >= wr.right - border;
+    top = pt.y < wr.top + border;
+    bottom = pt.y >= wr.bottom - border;
+    if (top && left) return HTTOPLEFT;
+    if (top && right) return HTTOPRIGHT;
+    if (bottom && left) return HTBOTTOMLEFT;
+    if (bottom && right) return HTBOTTOMRIGHT;
+    if (left) return HTLEFT;
+    if (right) return HTRIGHT;
+    if (top) return HTTOP;
+    if (bottom) return HTBOTTOM;
+    return HTCLIENT;
+}
+
+/* Edge numbering shared by webview_start_resize (shell.dev JS edge probe):
+   0 left, 1 right, 2 top, 3 bottom, 4 top-left, 5 top-right, 6 bottom-left,
+   7 bottom-right. Starts the OS resize loop via WM_NCLBUTTONDOWN. */
+static void elit_start_resize(HWND hwnd, int edge) {
+    WPARAM hit;
+    if (!hwnd) return;
+    switch (edge) {
+        case 0: hit = HTLEFT; break;
+        case 1: hit = HTRIGHT; break;
+        case 2: hit = HTTOP; break;
+        case 3: hit = HTBOTTOM; break;
+        case 4: hit = HTTOPLEFT; break;
+        case 5: hit = HTTOPRIGHT; break;
+        case 6: hit = HTBOTTOMLEFT; break;
+        case 7: hit = HTBOTTOMRIGHT; break;
+        default: return;
+    }
+    ReleaseCapture();
+    SendMessageW(hwnd, WM_NCLBUTTONDOWN, hit, 0);
+}
+
 static LRESULT CALLBACK devlang_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CLOSE:
@@ -299,6 +350,18 @@ static LRESULT CALLBACK devlang_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 elit_fill_max_info(hwnd, (MINMAXINFO *)lp);
             }
             return result;
+        }
+        case WM_NCCALCSIZE:
+            if (wp && !(g_winFlags & ELIT_WF_DECORATIONS)) {
+                return 0; /* frameless: client area covers the whole window */
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCHITTEST: {
+            if (!(g_winFlags & ELIT_WF_DECORATIONS) && (g_winFlags & ELIT_WF_RESIZABLE)) {
+                LRESULT hit = elit_frameless_hit_test(hwnd, lp);
+                if (hit != HTCLIENT) return hit;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
         case WM_MOUSEMOVE:
             g_mouseX = (short)LOWORD(lp);
@@ -357,7 +420,10 @@ DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
     rect.top = 0;
     rect.right = w;
     rect.bottom = h;
-    AdjustWindowRect(&rect, style, FALSE);
+    if (g_winFlags & ELIT_WF_DECORATIONS) {
+        /* frameless windows have no non-client frame: w x h is the window size */
+        AdjustWindowRect(&rect, style, FALSE);
+    }
 
     titleChars = utf8_to_utf16(title ? title : "", &titleW);
     if (titleChars <= 0) return 0;
@@ -1161,6 +1227,18 @@ static LRESULT CALLBACK shell_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             return result;
         }
+        case WM_NCCALCSIZE:
+            if (wp && !(g_wvWindowFlags & ELIT_WF_DECORATIONS)) {
+                return 0; /* frameless: client area covers the whole window */
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        case WM_NCHITTEST: {
+            if (!(g_wvWindowFlags & ELIT_WF_DECORATIONS) && (g_wvWindowFlags & ELIT_WF_RESIZABLE)) {
+                LRESULT hit = elit_frameless_hit_test(hwnd, lp);
+                if (hit != HTCLIENT) return hit;
+            }
+            return DefWindowProcW(hwnd, msg, wp, lp);
+        }
         default:
             return DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -1250,6 +1328,7 @@ DEVLANG_API void webview_set_loader(const char *path) {
 #define WV_TASK_SET_POSITION 14
 #define WV_TASK_SET_SIZE 15
 #define WV_TASK_SET_TOPMOST 16
+#define WV_TASK_RESIZE_EDGE 17
 
 typedef struct WvTask {
     struct WvTask *next;
@@ -1399,6 +1478,12 @@ static void shell_run_task(WvTask *task) {
         if (on) g_wvWindowFlags |= ELIT_WF_ALWAYS_ON_TOP;
         else g_wvWindowFlags &= ~ELIT_WF_ALWAYS_ON_TOP;
         if (target) SetWindowPos(target, on ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        shell_free_task(task);
+        return;
+    }
+    if (task->kind == WV_TASK_RESIZE_EDGE) {
+        HWND target = g_wvHwnd;
+        if (target) elit_start_resize(target, task->width);
         shell_free_task(task);
         return;
     }
@@ -1690,6 +1775,10 @@ DEVLANG_API void webview_start_drag(void) {
     shell_push_task(WV_TASK_DRAG, NULL, 0, 0);
 }
 
+DEVLANG_API void webview_start_resize(int32_t edge) {
+    shell_push_task(WV_TASK_RESIZE_EDGE, NULL, edge, 0);
+}
+
 DEVLANG_API void webview_minimize(void) {
     shell_push_task(WV_TASK_MINIMIZE, NULL, 0, 0);
 }
@@ -1780,6 +1869,7 @@ CFRange CFRangeMake(long location, long length);
 static int32_t g_macWindowFlags = ELIT_WF_DEFAULT;
 static unsigned long elit_mac_style_mask(int32_t flags);
 static void elit_mac_poll_drag(void);
+static void elit_mac_poll_resize(void);
 
 static SEL sel(const char *name) { return sel_registerName(name); }
 
@@ -1802,6 +1892,7 @@ static long (*msgl0)(id, SEL) = (long (*)(id, SEL))objc_msgSend;
 static signed char (*msgb0)(id, SEL) = (signed char (*)(id, SEL))objc_msgSend;
 static void (*msgv_pt)(id, SEL, CGPoint) = (void (*)(id, SEL, CGPoint))objc_msgSend;
 static void (*msgv_sz)(id, SEL, CGSize) = (void (*)(id, SEL, CGSize))objc_msgSend;
+static void (*msgv_rect_b)(id, SEL, CGRect, unsigned char) = (void (*)(id, SEL, CGRect, unsigned char))objc_msgSend;
 
 static void (*msgv_2o)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
 static void (*msgv_1o)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
@@ -2051,6 +2142,7 @@ DEVLANG_API int32_t win_key_pressed(int32_t vk) {
 DEVLANG_API void win_pump(void) {
     g_frameEnter = 0;
     elit_mac_poll_drag();
+    elit_mac_poll_resize();
     /* run the current run loop mode briefly so AppKit events flow */
     {
         id runLoop = msg0((id)objc_getClass("NSRunLoop"), sel("currentRunLoop"));
@@ -2266,6 +2358,10 @@ static void elit_apply_app_icon(const char *path) {
 static id g_dragWindow = NULL;
 static CGPoint g_dragStartMouse;
 static CGPoint g_dragStartOrigin;
+static id g_resizeWindow = NULL;
+static int g_resizeEdge = -1;
+static CGPoint g_resizeStartMouse;
+static CGRect g_resizeStartFrame;
 
 /* NSWindowStyleMask bits: titled=1, closable=2, miniaturizable=4, resizable=8 */
 static unsigned long elit_mac_style_mask(int32_t flags) {
@@ -2309,6 +2405,46 @@ static void elit_mac_poll_drag(void) {
     origin.x = g_dragStartOrigin.x + (mouse.x - g_dragStartMouse.x);
     origin.y = g_dragStartOrigin.y + (mouse.y - g_dragStartMouse.y);
     msgv_pt(g_dragWindow, sel("setFrameOrigin:"), origin);
+}
+
+/* Borderless resize dragging: edge numbering matches webview_start_resize
+   (0 left, 1 right, 2 top, 3 bottom, 4..7 corners); the pump follows the
+   pointer and adjusts the frame while the primary button is down. */
+static void elit_mac_start_resize(id window, int edge) {
+    if (!window || edge < 0 || edge > 7) return;
+    g_resizeWindow = window;
+    g_resizeEdge = edge;
+    g_resizeStartMouse = msgpt((id)objc_getClass("NSEvent"), sel("mouseLocation"));
+    g_resizeStartFrame = msgrect(window, sel("frame"));
+}
+
+static void elit_mac_poll_resize(void) {
+    CGPoint mouse;
+    CGRect frame;
+    double dx, dy;
+    if (!g_resizeWindow) return;
+    if ((msgl0((id)objc_getClass("NSEvent"), sel("pressedMouseButtons")) & 1L) == 0) {
+        g_resizeWindow = NULL;
+        return;
+    }
+    mouse = msgpt((id)objc_getClass("NSEvent"), sel("mouseLocation"));
+    frame = g_resizeStartFrame;
+    dx = mouse.x - g_resizeStartMouse.x;
+    dy = mouse.y - g_resizeStartMouse.y;
+    if (g_resizeEdge == 0 || g_resizeEdge == 4 || g_resizeEdge == 6) {
+        frame.origin.x += dx;
+        frame.size.width -= dx;
+    }
+    if (g_resizeEdge == 1 || g_resizeEdge == 5 || g_resizeEdge == 7) frame.size.width += dx;
+    /* AppKit screen coordinates have a bottom-left origin: top edge is +y */
+    if (g_resizeEdge == 2 || g_resizeEdge == 4 || g_resizeEdge == 5) frame.size.height += dy;
+    if (g_resizeEdge == 3 || g_resizeEdge == 6 || g_resizeEdge == 7) {
+        frame.origin.y += dy;
+        frame.size.height -= dy;
+    }
+    if (frame.size.width < 1) frame.size.width = 1;
+    if (frame.size.height < 1) frame.size.height = 1;
+    msgv_rect_b(g_resizeWindow, sel("setFrame:display:"), frame, 1);
 }
 
 static void elit_mac_set_position(id window, int32_t x, int32_t y) {
@@ -2554,6 +2690,10 @@ DEVLANG_API void webview_start_drag(void) {
     elit_mac_start_drag(g_wvWindow);
 }
 
+DEVLANG_API void webview_start_resize(int32_t edge) {
+    elit_mac_start_resize(g_wvWindow, (int)edge);
+}
+
 DEVLANG_API void webview_minimize(void) {
     if (g_wvWindow) msgv1(g_wvWindow, sel("miniaturize:"), NULL);
 }
@@ -2771,6 +2911,7 @@ void gtk_window_iconify(GtkWindow *window);
 void gtk_window_move(GtkWindow *window, int x, int y);
 void gtk_window_resize(GtkWindow *window, int width, int height);
 void gtk_window_begin_move_drag(GtkWindow *window, int button, int root_x, int root_y, unsigned int timestamp);
+void gtk_window_begin_resize_drag(GtkWindow *window, int edge, int button, int root_x, int root_y, unsigned int timestamp);
 void *gdk_display_get_default(void);
 void *gdk_display_get_default_seat(void *display);
 void *gdk_seat_get_pointer(void *seat);
@@ -3447,6 +3588,30 @@ DEVLANG_API void webview_set_window_flags(int32_t flags) {
 
 DEVLANG_API void webview_start_drag(void) {
     elit_gtk_start_drag(g_wvWindow);
+}
+
+DEVLANG_API void webview_start_resize(int32_t edge) {
+    /* edge numbering -> GDK_WINDOW_EDGE_* */
+    int gdkEdge = -1;
+    void *display;
+    void *seat;
+    void *pointer;
+    int x = 0, y = 0;
+    if (edge == 0) gdkEdge = 3;       /* WEST */
+    else if (edge == 1) gdkEdge = 4;  /* EAST */
+    else if (edge == 2) gdkEdge = 1;  /* NORTH */
+    else if (edge == 3) gdkEdge = 6;  /* SOUTH */
+    else if (edge == 4) gdkEdge = 0;  /* NORTH_WEST */
+    else if (edge == 5) gdkEdge = 2;  /* NORTH_EAST */
+    else if (edge == 6) gdkEdge = 5;  /* SOUTH_WEST */
+    else if (edge == 7) gdkEdge = 7;  /* SOUTH_EAST */
+    if (!g_wvWindow || gdkEdge < 0) return;
+    display = gdk_display_get_default();
+    seat = display ? gdk_display_get_default_seat(display) : NULL;
+    pointer = seat ? gdk_seat_get_pointer(seat) : NULL;
+    if (!pointer) return;
+    if (!gdk_device_get_position(pointer, NULL, &x, &y)) return;
+    gtk_window_begin_resize_drag((GtkWindow *)g_wvWindow, gdkEdge, 1, x, y, 0);
 }
 
 DEVLANG_API void webview_minimize(void) {
