@@ -1,0 +1,21 @@
+{
+  "name": "example-desktop-hybrid",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Hybrid Elit desktop example with a frameless custom title bar",
+  "type": "module",
+  "scripts": {
+    "desktop:run": "elit desktop run",
+    "desktop:build": "elit desktop build"
+  },
+  "dependencies": {
+    "@elitjs/cli": "file:../../packages/cli",
+    "@elitjs/desktop": "file:../../packages/desktop",
+    "@elitjs/dom": "file:../../packages/dom",
+    "@elitjs/el": "file:../../packages/el"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.9",
+    "typescript": "^5.9.3"
+  }
+}

@@ -381,8 +381,10 @@ fn first_text_of(node json.Value) str {
     let i i64 = 0
     while i < count {
         let child = json.at(children, i)
-        if node_kind(child) == "text" {
-            return member_str(child, "value", "")
+        // el-built trees wrap string children in a Text element, so descend
+        let text = first_text_of(child)
+        if text != "" {
+            return text
         }
         i += 1
     }
@@ -793,6 +795,21 @@ fn walk(
         }
     }
 
+    // Hit regions are collected in draw order (parent before children):
+    // handle_press scans from the end, so nested controls (e.g. buttons inside
+    // a nativeDrag title bar) take precedence over the container region.
+    if !measureOnly && interactive {
+        let region = json.object()
+        let withBox = json.set(json.set(json.set(json.set(region,
+            "x", x), "y", y), "w", boxW), "h", boxH)
+        let withNode = json.set(withBox, "node", node)
+        let kind = choose_str(drag, "drag", choose_str(input, "input", choose_str(toggle, "toggle",
+            choose_str(slider, "slider", choose_str(picker, "picker", "press")))))
+        let withKind = json.set(withNode, "kind", kind)
+        let withInput = json.set(withKind, "input", input)
+        regions = json.push(regions, withInput)
+    }
+
     let childEnv = env
     let childRegions = regions
     let offset f64 = 0.0
@@ -895,22 +912,9 @@ fn walk(
         }
     }
 
-    let outRegions = childRegions
-    if !measureOnly && interactive {
-        let region = json.object()
-        let withBox = json.set(json.set(json.set(json.set(region,
-            "x", x), "y", y), "w", boxW), "h", boxH)
-        let withNode = json.set(withBox, "node", node)
-        let kind = choose_str(drag, "drag", choose_str(input, "input", choose_str(toggle, "toggle",
-            choose_str(slider, "slider", choose_str(picker, "picker", "press")))))
-        let withKind = json.set(withNode, "kind", kind)
-        let withInput = json.set(withKind, "input", input)
-        outRegions = json.push(outRegions, withInput)
-    }
-
     let mainSize = choose(horizontal, boxW, boxH)
     let crossSize = choose(horizontal, boxH, boxW)
-    return WalkOut(childEnv, outRegions, mainSize, crossSize)
+    return WalkOut(childEnv, childRegions, mainSize, crossSize)
     }
 }
 
