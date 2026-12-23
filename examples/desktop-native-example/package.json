@@ -1,0 +1,20 @@
+{
+  "name": "example-desktop-native",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Native Elit desktop example with a frameless custom title bar (DevLang immediate renderer)",
+  "type": "module",
+  "scripts": {
+    "desktop:run": "elit desktop run --mode native",
+    "desktop:build": "elit desktop build --mode native --out-dir ./desktop-dist"
+  },
+  "dependencies": {
+    "@elitjs/cli": "file:../../packages/cli",
+    "@elitjs/el": "file:../../packages/el",
+    "@elitjs/render-context": "file:../../packages/render-context"
+  },
+  "devDependencies": {
+    "@types/node": "^25.0.9",
+    "typescript": "^5.9.3"
+  }
+}
