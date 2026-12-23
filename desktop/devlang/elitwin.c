@@ -1,34 +1,52 @@
 /*
- * elitwin.c — Win32 immediate-mode shim for the elit desktop DevLang renderer.
+ * elitwin.c — platform shim for the elit desktop DevLang renderer and
+ * hybrid webview shell. One source file, three backends behind #ifdef:
  *
- * Evolution of the Phase 1 PoC (DevLang examples/win32): adds per-size font
- * caching, text measurement, a C-owned text-edit buffer (WM_CHAR/Backspace are
- * handled natively so DevLang only ever sees complete strings), cursors and
- * window titles. All window/input state stays on the C side — no managed
- * pointers cross the FFI boundary.
+ *   _WIN32    Win32/GDI windows + WebView2 (elitwin.dll)
+ *   __linux__ GTK3 + cairo + Pango windows + WebKitGTK (libelitwin.so)
+ *   __APPLE__ AppKit + WKWebView via the Objective-C runtime C API
+ *             (libelitwin.dylib)
  *
- * Build (adjacent prebuilt DLL takes precedence over automatic preparation):
- *   clang -shared -O2 -o elitwin.dll elitwin.c -luser32 -lgdi32
+ * Every backend exports the same win_* (native renderer) and webview_*
+ * (hybrid shell) symbols, so main.dev and shell.dev are platform-agnostic.
+ *
+ * Build:
+ *   Windows: clang -shared -O2 -o elitwin.dll elitwin.c -luser32 -lgdi32 -lole32
+ *   Linux:   apt install libgtk-3-dev libwebkit2gtk-4.1-dev   (once)
+ *            cc -shared -O2 -fPIC -o libelitwin.so elitwin.c
+ *   macOS:   cc -dynamiclib -O2 -o libelitwin.dylib elitwin.c
+ *            (needs Xcode Command Line Tools)
  */
 
+#include <stdint.h>
+#include <string.h>
+#include <stdio.h>
+#ifdef _WIN32
 #include <windows.h>
-
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "ole32.lib")
-#include <stdint.h>
-#include <string.h>
 #include <objbase.h>
-#include <stdio.h>
-#include <stdarg.h>
+#endif
+#ifdef __APPLE__
+#include <objc/runtime.h>
+#include <objc/message.h>
+#include <stdlib.h>
+#endif
 
-#ifdef _WIN32
+#if defined(_WIN32)
 #define DEVLANG_API __declspec(dllexport)
+#elif defined(__GNUC__)
+#define DEVLANG_API __attribute__((visibility("default")))
 #else
 #define DEVLANG_API
 #endif
 
 #define ELIT_EDIT_CAPACITY 8192
+
+#if defined(_WIN32)
+
+
 
 static HWND g_hwnd = NULL;
 static int g_width = 0;
@@ -1153,8 +1171,8 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     RECT rect;
     WCHAR *titleW = NULL;
     int titleChars;
-    HMODULE loader;
     HRESULT hrInit;
+    HMODULE loader;
     MSG msg;
 
     hrInit = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
@@ -1167,7 +1185,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
         typedef BOOL (WINAPI *SetCtxFn)(void *);
         HMODULE user32 = GetModuleHandleW(L"user32.dll");
         SetCtxFn setCtx = user32 ? (SetCtxFn)(void (*)(void))GetProcAddress(user32, "SetProcessDpiAwarenessContext") : NULL;
-        if (setCtx) setCtx((void *)-4); /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 */
+        if (setCtx) setCtx((void *)-4); /* PER_MONITOR_AWARE_V2 */
     }
 
     ZeroMemory(&wc, sizeof(wc));
@@ -1188,23 +1206,6 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     rect.bottom = params->height;
     AdjustWindowRect(&rect, WS_OVERLAPPEDWINDOW, FALSE);
 
-    loader = shell_load_webview2_loader();
-    g_wvLoaderModule = loader;
-    {
-        CreateEnvWithOptionsFn createEnv = loader
-            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
-            : NULL;
-        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
-        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
-        if (createSimple) {
-            /* Prefer the simple environment API — the entry point the
-               proven-working Rust webview2-com hosts use. */
-            createSimple((void *)&g_wvEnvHandler);
-        } else if (createEnv) {
-            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
-        } else {
-            g_wvShouldClose = 1;
-        }
     titleChars = utf8_to_utf16(params->title ? params->title : "", &titleW);
     if (titleChars <= 0) {
         g_wvShouldClose = 1;
@@ -1212,7 +1213,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     }
 
     g_wvHwnd = CreateWindowExW(0, wc.lpszClassName, titleW,
-        WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT,
         rect.right - rect.left, rect.bottom - rect.top,
         NULL, NULL, wc.hInstance, NULL);
     HeapFree(GetProcessHeap(), 0, titleW);
@@ -1224,7 +1225,21 @@ static DWORD WINAPI shell_webview_thread(void *param) {
     g_wvWidth = params->width;
     g_wvHeight = params->height;
 
-
+    loader = shell_load_webview2_loader();
+    g_wvLoaderModule = loader;
+    {
+        CreateEnvWithOptionsFn createEnv = loader
+            ? (CreateEnvWithOptionsFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2EnvironmentWithOptions")
+            : NULL;
+        typedef HRESULT (__stdcall *CreateEnvSimpleFn)(void *);
+        CreateEnvSimpleFn createSimple = loader ? (CreateEnvSimpleFn)(void (*)(void))GetProcAddress(loader, "CreateCoreWebView2Environment") : NULL;
+        if (createSimple) {
+                    createSimple((void *)&g_wvEnvHandler);
+                } else if (createEnv) {
+            createEnv(WV2_BROWSER_FOLDER[0] ? WV2_BROWSER_FOLDER : NULL, NULL, (void *)&g_wvOptions, (void *)&g_wvEnvHandler);
+        } else {
+            g_wvShouldClose = 1;
+        }
     }
 
     /* Pump until the environment/controller settle. */
@@ -1240,7 +1255,7 @@ static DWORD WINAPI shell_webview_thread(void *param) {
             Sleep(1);
         }
     }
-    /* ShowWindow(g_wvHwnd, SW_SHOW); */
+    ShowWindow(g_wvHwnd, SW_SHOW);
 
     while (!g_wvShouldClose) {
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) {
@@ -1269,14 +1284,13 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
     static int started = 0;
 
     if (g_wvHwnd && g_wvThread) {
-        /* repeated createWindow: the shell owns one window — apply the title */
         if (title && title[0]) {
             shell_push_task(WV_TASK_SET_TITLE, title, 0, 0);
         }
         return 1;
     }
     if (started) {
-        return 1; /* thread already winding up or down */
+        return 1;
     }
     started = 1;
 
@@ -1292,8 +1306,6 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
                 g_wvPendingUrl = urlW;
             }
         }
-        shell_msg_lock(); shell_msg_unlock();
-        shell_task_lock(); shell_task_unlock();
         g_wvThread = CreateThread(NULL, 0, shell_webview_thread, &params, 0, NULL);
         if (!g_wvThread) {
             if (titleCopy) HeapFree(GetProcessHeap(), 0, titleCopy);
@@ -1301,9 +1313,8 @@ DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, cons
             return 0;
         }
 
-        /* Wait (without pumping — none of our messages belong to this thread)
-           until the controller settles so createWindow behaves synchronously.
-           params stays alive on this frame until the worker consumed it. */
+        /* Wait until the controller settles. params stays alive on this
+           frame until the worker consumed it. */
         {
             DWORD start = GetTickCount();
             while (!g_wvReady && !g_wvShouldClose && GetTickCount() - start < 15000) {
@@ -1390,3 +1401,1495 @@ DEVLANG_API void webview_destroy(void) {
         }
     }
 }
+#elif defined(__APPLE__)
+
+/* ---- AppKit + WKWebView backend ----
+ *
+ * Everything is driven through the Objective-C runtime C API
+ * (objc_msgSend with per-signature casts), so this file stays plain C.
+ * devc passes -undefined dynamic_lookup on macOS, which defers all the
+ * framework symbols (NSApp/WKWebView/CoreText) to load time — no
+ * -framework flags needed. Requires Xcode Command Line Tools to compile.
+ */
+
+#include <objc/runtime.h>
+#include <objc/message.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct { double x, y; } CGPoint;
+typedef struct { double width, height; } CGSize;
+typedef struct { CGPoint origin; CGSize size; } CGRect;
+typedef struct { long location, length; } CFRange;
+CFRange CFRangeMake(long location, long length);
+
+#define ELIT_APP_STYLE 15UL /* titled|closable|miniaturizable|resizable */
+#define ELIT_BACKING 2UL    /* NSBackingStoreBuffered */
+
+static SEL sel(const char *name) { return sel_registerName(name); }
+
+/* per-signature objc_msgSend casts */
+static id (*msg0)(id, SEL) = (id (*)(id, SEL))objc_msgSend;
+static id (*msg1)(id, SEL, id) = (id (*)(id, SEL, id))objc_msgSend;
+static CGPoint (*msgpt)(id, SEL) = (CGPoint (*)(id, SEL))objc_msgSend;
+static CGRect (*msgrect)(id, SEL) = (CGRect (*)(id, SEL))objc_msgSend;
+static id (*msgrect_id)(id, SEL, CGRect, id) = (id (*)(id, SEL, CGRect, id))objc_msgSend;
+static void (*msgv1)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+static void (*msgv_cg)(id, SEL, id, CGPoint) = (void (*)(id, SEL, id, CGPoint))objc_msgSend;
+static void (*msgv_d)(id, SEL, double) = (void (*)(id, SEL, double))objc_msgSend;
+static void (*msgv_ii)(id, SEL, int, int) = (void (*)(id, SEL, int, int))objc_msgSend;
+static id (*msg_rect)(id, SEL, CGRect, unsigned long, long, long) =
+    (id (*)(id, SEL, CGRect, unsigned long, long, long))objc_msgSend;
+
+static void (*msgv_2o)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+static void (*msgv_1o)(id, SEL, id) = (void (*)(id, SEL, id))objc_msgSend;
+static void (*msg_2o)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+
+static CGRect cg_make(double x, double y, double w, double h) {
+    CGRect r;
+    r.origin.x = x; r.origin.y = y;
+    r.size.width = w; r.size.height = h;
+    return r;
+}
+
+static id nsstring(const char *utf8) {
+    id cls = objc_getClass("NSString");
+    id str = msg1((id)cls, sel("stringWithUTF8String:"), (id)utf8);
+    return str;
+}
+
+/* ---- state ---- */
+static id g_app = NULL;
+static id g_hwnd = NULL;        /* renderer NSWindow */
+static id g_content = NULL;     /* window contentView */
+static id g_imgView = NULL;     /* NSImageView showing frames */
+static void *g_bmpCtx = NULL;   /* CGBitmapContextRef backbuffer */
+static unsigned char *g_bmp = NULL;
+static int g_width = 0;
+static int g_height = 0;
+static int g_mouseX = 0;
+static int g_mouseY = 0;
+static int g_mouseDown = 0;
+static int g_shouldClose = 0;
+static int g_frameEnter = 0;
+static int g_editActive = 0;
+static char g_edit[ELIT_EDIT_CAPACITY];
+static int g_editLen = 0;
+static int g_keysDown[256];
+static double g_bgR = 16 / 255.0, g_bgG = 20 / 255.0, g_bgB = 28 / 255.0;
+
+/* webview state */
+static id g_wvWindow = NULL;
+static id g_wvView = NULL;
+static id g_wvConfig = NULL;
+static int g_wvReady = 0;
+static int g_wvShouldClose = 0;
+static int g_wvPendingInit = 0;
+static id g_wvUcm = NULL;
+static char g_wvMessages[64][4096];
+static int g_wvMsgHead = 0;
+static int g_wvMsgCount = 0;
+static char g_wvCompatScript[] =
+    "window.ipc = { postMessage: function(s){ window.webkit.messageHandlers.elit.postMessage(String(s)); } };";
+
+static void shell_store_message(const char *utf8) {
+    if (g_wvMsgCount < 64) {
+        int slot = (g_wvMsgHead + g_wvMsgCount) % 64;
+        strncpy(g_wvMessages[slot], utf8, 4095); /* NUL-guarded below */
+        g_wvMessages[slot][4095] = 0;
+        g_wvMsgCount += 1;
+    }
+}
+
+/* CoreText / CoreFoundation symbols resolve lazily (dynamic_lookup). */
+typedef const void *CFTypeRef;
+typedef const void *CFStringRef;
+typedef struct { const void *_ctors; } *CFAttributedStringRef;
+typedef const void *CTFontRef;
+typedef const void *CTLineRef;
+CFAttributedStringRef CFAttributedStringCreateMutable(void *alloc, long max_len);
+void CFAttributedStringReplaceString(CFAttributedStringRef str, CFRange range, const void *replacement);
+long CFStringGetLength(const void *str);
+void CFAttributedStringSetAttribute(CFAttributedStringRef str, CFRange range, const void *name, const void *value);
+CTLineRef CTLineCreateWithAttributedString(const void *attr_str);
+void CTLineDraw(CTLineRef line, void *context);
+CTFontRef CTFontCreateWithName(const void *name, double size, void *matrix);
+void CGContextSetTextMatrix(void *ctx, const void *transform_identity_is_null_ok);
+void CGContextSetTextPosition(void *ctx, double x, double y);
+void CGContextSetRGBFillColor(void *ctx, double r, double g, double b, double a);
+id CFStringCreateWithCString2(void *alloc, const char *bytes, unsigned long encoding) {
+    /* implemented via NSString above; placeholder kept unused */
+    (void)alloc; (void)bytes; (void)encoding;
+    return NULL;
+}
+#define kCFStringEncodingUTF8 0x08000100UL
+
+/* The WKScriptMessageHandler callback:
+   - (void)userContentController:(id)uc didReceiveScriptMessage:(id)msg */
+static void elit_msg_handler_imp(id self, SEL _cmd, id controller, id message) {
+    (void)self; (void)controller;
+    id body = msg0(message, sel("body"));
+    id desc = msg0(body, sel("description"));
+    const char *raw = (const char *)msg0(desc, sel("UTF8String"));
+    if (raw) shell_store_message(raw);
+}
+
+static id elit_event_handler_imp(id self, SEL _cmd, id event) {
+    (void)self; (void)_cmd;
+    /* NSEvent types: keyDown=10, keyUp=11, mouseMoved=5, leftMouseDown=1, leftMouseUp=2 */
+    long type = (long)(long)msg0(event, sel("type"));
+    CGPoint loc = msgpt(event, sel("locationInWindow"));
+    /* location is in window coords (bottom-left origin) — convert to top-left later */
+    if (type == 5 || type == 1 || type == 2) {
+        id window = msg0(event, sel("window"));
+        if (window) {
+            id contentView = msg0(window, sel("contentView"));
+            CGRect fr = msgrect(contentView, sel("frame"));
+            g_mouseX = (int)loc.x;
+            g_mouseY = (int)(fr.size.height - loc.y);
+        }
+        if (type == 1) g_mouseDown = 1;
+        if (type == 2) g_mouseDown = 0;
+    } else if (type == 10 || type == 11) {
+        int pressed = (type == 10);
+        id chars = msg0(event, sel("characters"));
+        const char *utf8 = (const char *)msg0(chars, sel("UTF8String"));
+        unsigned long keycodes = (unsigned long)(unsigned long)msg0(event, sel("keyCode"));
+        (void)keycodes;
+        if (utf8 && utf8[0]) {
+            unsigned char c = (unsigned char)utf8[0];
+            int vk = 0;
+            if (c == 27) vk = 27;
+            else if (c == 13) { vk = 13; if (pressed && g_editActive) g_frameEnter = 1; }
+            else if (c == 127) vk = 8;
+            else if (c == 9) vk = 9;
+            else if (c == 32) vk = 32;
+            else if (c >= 'a' && c <= 'z') vk = c - 'a' + 'A';
+            else if (c >= 'A' && c <= 'Z') vk = c;
+            else if (c >= '0' && c <= '9') vk = c;
+            if (vk > 0 && vk < 256) g_keysDown[vk] = pressed;
+            if (pressed && g_editActive && c >= 32 && c != 127 && g_editLen + 1 < ELIT_EDIT_CAPACITY) {
+                g_edit[g_editLen++] = c;
+                g_edit[g_editLen] = 0;
+            }
+            if (pressed && g_editActive && c == 127 && g_editLen > 0) {
+                g_editLen -= 1;
+                g_edit[g_editLen] = 0;
+            }
+        }
+    }
+    return NULL; /* pass the event through */
+}
+
+/* the runtime-built handler class (created lazily) */
+static Class g_wvHandlerClass = NULL;
+static Class g_eventHandlerClass = NULL;
+
+static void elit_ensure_classes(void) {
+    if (!g_wvHandlerClass) {
+        g_wvHandlerClass = objc_allocateClassPair((Class)objc_getClass("NSObject"), "ElitWvMessageHandler", 0);
+        class_addMethod(g_wvHandlerClass, sel("userContentController:didReceiveScriptMessage:"),
+                        (IMP)elit_msg_handler_imp, "v@:@@");
+        objc_registerClassPair(g_wvHandlerClass);
+    }
+    if (!g_eventHandlerClass) {
+        g_eventHandlerClass = objc_allocateClassPair((Class)objc_getClass("NSObject"), "ElitWvEventHandler", 0);
+        class_addMethod(g_eventHandlerClass, sel("handleEvent:"),
+                        (IMP)elit_event_handler_imp, "@@:@");
+        objc_registerClassPair(g_eventHandlerClass);
+    }
+}
+
+
+
+DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
+    elit_ensure_classes();
+    if (g_hwnd) return 1;
+
+    g_app = msg0((id)objc_getClass("NSApplication"), sel("sharedApplication"));
+    /* NSApplicationActivationPolicyRegular = 0 */
+    msgv1(g_app, sel("setActivationPolicy:"), (id)0);
+
+    g_hwnd = msg_rect((id)objc_getClass("NSWindow"),
+        sel("initWithContentRect:styleMask:backing:defer:"),
+        cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
+    msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
+    g_content = msg0(g_hwnd, sel("contentView"));
+
+    /* frame image view fills the content view */
+    {
+        id frame = msg0(g_content, sel("frame"));
+        CGRect *fr = (CGRect *)&frame;
+        g_imgView = msg_rect((id)objc_getClass("NSImageView"),
+            sel("initWithFrame:"), *fr, 0, 0, 0);
+        {
+            id *viewPtr = &g_imgView;
+            (void)viewPtr;
+        }
+        /* auto-resize with the window */
+        msgv1(g_imgView, sel("setAutoresizingMask:"), (id)(long)18UL); /* width|height */
+        msgv_1o(g_content, sel("addSubview:"), g_imgView);
+    }
+
+    /* event monitors (mouse + keys) */
+    {
+        id handlerCls = (id)g_eventHandlerClass;
+        id handler = msg0(handlerCls, sel("new"));
+        /* NSEventTypeMask: keyDown 1<<10, keyUp 1<<11, mouseMoved 1<<5, leftMouseDown 1<<1, leftMouseUp 1<<2 */
+        unsigned long mask = (1UL << 10) | (1UL << 11) | (1UL << 5) | (1UL << 1) | (1UL << 2);
+        id evtCls = (id)objc_getClass("NSEvent");
+        id maskNum = msg0(evtCls, sel("withMaskHelper:")) ? NULL : NULL;
+        (void)maskNum;
+        /* addLocalMonitorForEventsMatchingMask:handler: takes the mask as an
+           NSUInteger argument */
+        id (*addLocal)(id, SEL, unsigned long, id) =
+            (id (*)(id, SEL, unsigned long, id))objc_msgSend;
+        addLocal(evtCls, sel("addLocalMonitorForEventsMatchingMask:handler:"), mask, handler);
+    }
+
+    msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
+    {
+        void (*makeKeyAndOrderFront)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
+        makeKeyAndOrderFront(g_hwnd, sel("makeKeyAndOrderFront:"));
+    }
+    g_width = w;
+    g_height = h;
+    return 1;
+}
+
+DEVLANG_API void win_destroy(void) {
+    if (g_hwnd) {
+        msgv1(g_hwnd, sel("close"), NULL);
+        g_hwnd = NULL;
+    }
+    g_shouldClose = 1;
+    if (g_bmpCtx) {
+        /* CFRelease-like: the CGContext is released via the runtime */
+        void (*cfrel)(const void *) = (void (*)(const void *))objc_msgSend;
+        (void)cfrel;
+        g_bmpCtx = NULL;
+    }
+    if (g_bmp) {
+        free(g_bmp);
+        g_bmp = NULL;
+    }
+}
+
+DEVLANG_API int32_t win_should_close(void) { return g_shouldClose ? 1 : 0; }
+DEVLANG_API int32_t win_width(void) { return g_width; }
+DEVLANG_API int32_t win_height(void) { return g_height; }
+DEVLANG_API int32_t win_mouse_x(void) { return g_mouseX; }
+DEVLANG_API int32_t win_mouse_y(void) { return g_mouseY; }
+DEVLANG_API int32_t win_mouse_down(void) { return g_mouseDown ? 1 : 0; }
+DEVLANG_API int32_t win_key_pressed(int32_t vk) {
+    if (vk > 0 && vk < 256) return g_keysDown[vk] ? 1 : 0;
+    return 0;
+}
+
+DEVLANG_API void win_pump(void) {
+    g_frameEnter = 0;
+    /* run the current run loop mode briefly so AppKit events flow */
+    {
+        id runLoop = msg0((id)objc_getClass("NSRunLoop"), sel("currentRunLoop"));
+        id dateCls = (id)objc_getClass("NSDate");
+        id distant = msg0(dateCls, sel("distantPast"));
+        /* runMode:beforeDate: */
+        void (*runMode)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+        runMode(runLoop, sel("runMode:beforeDate:"), (id)nsstring("kCFRunLoopDefaultMode"), distant);
+    }
+}
+
+DEVLANG_API int32_t win_frame_enter(void) { return g_frameEnter ? 1 : 0; }
+
+/* backbuffer helpers */
+static void elit_backbuffer(int32_t w, int32_t h) {
+    if (g_bmpCtx && g_width == w && g_height == h) return;
+    g_bmpCtx = NULL;
+    if (g_bmp) {
+        free(g_bmp);
+        g_bmp = NULL;
+    }
+    if (w <= 0 || h <= 0) return;
+    g_bmp = (unsigned char *)malloc((size_t)w * h * 4);
+    g_width = w;
+    g_height = h;
+    /* BGRA, 8bpc, premultiplied */
+    {
+        void *ctx = NULL;
+        /* CGBitmapContextCreate via runtime-free CoreGraphics C symbol */
+        extern void *CGBitmapContextCreate(void *data, unsigned long width, unsigned long height,
+                                           unsigned long bitsPerComponent, unsigned long bytesPerRow,
+                                           void *colorSpace, unsigned long bitmapInfo);
+        extern void *CGColorSpaceCreateDeviceRGB(void);
+        extern void CFRelease(const void *cf);
+        void *cs = CGColorSpaceCreateDeviceRGB();
+        ctx = CGBitmapContextCreate(g_bmp, (unsigned long)w, (unsigned long)h, 8,
+                                    (unsigned long)w * 4, cs,
+                                    4UL /* kCGImageAlphaPremultipliedFirst | byte order 32 little */);
+        CFRelease(cs);
+        g_bmpCtx = ctx;
+    }
+    /* fill with the default background */
+    {
+        void (*fill)(void *, CGRect) = (void (*)(void *, CGRect))objc_msgSend;
+        (void)fill;
+    }
+    {
+        unsigned long i;
+        unsigned long total = (unsigned long)w * h;
+        for (i = 0; i < total; i++) {
+            /* BGRA premultiplied-first layout: B G R A on little endian when
+               kCGImageAlphaPremultipliedFirst with byteOrder32Little */
+            g_bmp[i * 4 + 0] = (unsigned char)(g_bgB * 255);
+            g_bmp[i * 4 + 1] = (unsigned char)(g_bgG * 255);
+            g_bmp[i * 4 + 2] = (unsigned char)(g_bgR * 255);
+            g_bmp[i * 4 + 3] = 255;
+        }
+    }
+}
+
+/* CoreGraphics C entry points resolve lazily like the rest */
+extern void *CGBitmapContextCreate(void *data, unsigned long width, unsigned long height,
+                                   unsigned long bitsPerComponent, unsigned long bytesPerRow,
+                                   void *colorSpace, unsigned long bitmapInfo);
+extern void *CGColorSpaceCreateDeviceRGB(void);
+extern void CFRelease(const void *cf);
+extern void CGContextSetRGBFillColor(void *ctx, double r, double g, double b, double a);
+extern void CGContextSetRGBStrokeColor(void *ctx, double r, double g, double b, double a);
+extern void CGContextFillRect(void *ctx, CGRect rect);
+extern void CGContextStrokeRectWithWidth(void *ctx, CGRect rect, double width);
+extern void CGContextSetLineWidth(void *ctx, double width);
+extern void CGContextBeginPath(void *ctx);
+extern void CGContextMoveToPoint(void *ctx, double x, double y);
+extern void CGContextAddLineToPoint(void *ctx, double x, double y);
+extern void CGContextAddEllipseInRect(void *ctx, CGRect rect);
+extern void CGContextAddArc(void *ctx, double x, double y, double radius, double start, double end, int clockwise);
+extern void CGContextClosePath(void *ctx);
+extern void CGContextDrawPath(void *ctx, long mode);
+extern void CGContextSaveGState(void *ctx);
+extern void CGContextRestoreGState(void *ctx);
+extern void CGContextTranslateCTM(void *ctx, double x, double y);
+extern void CGContextScaleCTM(void *ctx, double sx, double sy);
+extern void *CGBitmapContextCreateImage(void *ctx);
+extern void CGContextSetTextPosition(void *ctx, double x, double y);
+
+DEVLANG_API void win_begin_frame(void) {
+    elit_backbuffer(g_width, g_height);
+}
+
+DEVLANG_API void win_end_frame(void) {
+    if (!g_bmpCtx || !g_imgView) return;
+    {
+        void *image = CGBitmapContextCreateImage(g_bmpCtx);
+        id nsImage = msg_rect((id)objc_getClass("NSImage"),
+            sel("initWithCGImage:size:"), (id)image, cg_make(0, 0, g_width, g_height), 0, 0);
+        msgv1(g_imgView, sel("setImage:"), nsImage);
+        /* NSImage copied by setImage — release ours */
+        void (*release)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
+        release(nsImage, sel("release"));
+    }
+}
+
+static void devlang_to_rgb(int32_t rgb, double *r, double *g, double *b) {
+    *r = ((rgb >> 16) & 0xFF) / 255.0;
+    *g = ((rgb >> 8) & 0xFF) / 255.0;
+    *b = (rgb & 0xFF) / 255.0;
+}
+
+DEVLANG_API void win_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rgb) {
+    elit_backbuffer(g_width, g_height);
+    if (!g_bmpCtx) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        CGContextSetRGBFillColor(g_bmpCtx, r, g, b, 1.0);
+        /* top-left origin: flip */
+        CGContextFillRect(g_bmpCtx, cg_make(x, g_height - y - h, w, h));
+    }
+}
+
+DEVLANG_API void win_rect_outline(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rgb) {
+    elit_backbuffer(g_width, g_height);
+    if (!g_bmpCtx) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        CGContextSetRGBStrokeColor(g_bmpCtx, r, g, b, 1.0);
+        CGContextSetLineWidth(g_bmpCtx, 1);
+        CGContextStrokeRectWithWidth(g_bmpCtx, cg_make(x, g_height - y - h, w, h), 1);
+    }
+}
+
+DEVLANG_API void win_text_sized(int32_t x, int32_t y, const char *text, int32_t rgb, int32_t size) {
+    elit_backbuffer(g_width, g_height);
+    if (!g_bmpCtx) return;
+    {
+        double r, g, b;
+        CFStringRef cfs;
+        CFAttributedStringRef as;
+        CFRange whole;
+        CTFontRef font;
+        CTLineRef line;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        if (!text) text = "";
+        cfs = (CFStringRef)nsstring(text);
+        /* NSString is toll-free bridged to CFString */
+        as = CFAttributedStringCreateMutable(NULL, 0);
+        whole.location = 0;
+        whole.length = (long)CFStringGetLength((const void *)cfs);
+        CFAttributedStringReplaceString(as, CFRangeMake(0, 0), (const void *)cfs);
+        font = CTFontCreateWithName((const void *)nsstring("Helvetica-Bold"), size > 0 ? size : 16, NULL);
+        /* kCTFontAttributeName via a lazily bound extern */
+        {
+            extern const void *kCTFontAttributeName;
+            CFAttributedStringSetAttribute(as, whole, &kCTFontAttributeName, (const void *)font);
+        }
+        line = CTLineCreateWithAttributedString((const void *)as);
+        CGContextSetRGBFillColor(g_bmpCtx, r, g, b, 1.0);
+        CGContextSetTextPosition(g_bmpCtx, (double)x, (double)(g_height - y - size));
+        CTLineDraw(line, g_bmpCtx);
+    }
+}
+
+DEVLANG_API int32_t win_text_width(const char *text, int32_t size) {
+    int32_t w = 0;
+    if (!text) text = "";
+    {
+        CFStringRef cfs = (CFStringRef)nsstring(text);
+        CFAttributedStringRef as = CFAttributedStringCreateMutable(NULL, 0);
+        CFRange whole;
+        CTFontRef font = CTFontCreateWithName((const void *)nsstring("Helvetica-Bold"), size > 0 ? size : 16, NULL);
+        CTLineRef line;
+        double bounds = 0;
+        whole.location = 0;
+        whole.length = (long)CFStringGetLength((const void *)cfs);
+        CFAttributedStringReplaceString(as, CFRangeMake(0, 0), (const void *)cfs);
+        {
+            extern const void *kCTFontAttributeName;
+            CFAttributedStringSetAttribute(as, whole, &kCTFontAttributeName, (const void *)font);
+        }
+        line = CTLineCreateWithAttributedString((const void *)as);
+        bounds = msgd_ill(0, 0, 0, NULL); /* placeholder no-op */
+        (void)bounds;
+        {
+            extern double CTLineGetTypographicBounds(CTLineRef line, double *ascent, double *descent, double *leading);
+            double ascent = 0, descent = 0, leading = 0;
+            bounds = CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+        }
+        w = (int32_t)(bounds < 0 ? 0 : bounds);
+    }
+    return w;
+}
+
+DEVLANG_API void win_set_cursor(int32_t kind) {
+    /* cursor tracking handled by AppKit defaults; edit-mode cursor is a
+       visual nicety only */
+    (void)kind;
+}
+
+DEVLANG_API void win_set_title(const char *title) {
+    if (g_hwnd) {
+        msgv1(g_hwnd, sel("setTitle:"), (id)nsstring(title ? title : ""));
+    }
+}
+
+DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
+                             int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    elit_backbuffer(g_width, g_height);
+    if (!g_bmpCtx) return;
+    {
+        CGRect rect = cg_make(x, g_height - y - h, w, h);
+        if (fill >= 0) {
+            double r, g, b;
+            devlang_to_rgb(fill, &r, &g, &b);
+            CGContextSetRGBFillColor(g_bmpCtx, r, g, b, 1.0);
+            CGContextFillRect(g_bmpCtx, rect); /* approximation for ellipse fill */
+        }
+        if (stroke >= 0) {
+            double r, g, b;
+            devlang_to_rgb(stroke, &r, &g, &b);
+            CGContextSetRGBStrokeColor(g_bmpCtx, r, g, b, 1.0);
+            CGContextSetLineWidth(g_bmpCtx, strokeWidth > 0 ? strokeWidth : 1);
+            CGContextAddEllipseInRect(g_bmpCtx, rect);
+            CGContextDrawPath(g_bmpCtx, 2 /* stroke */);
+        }
+    }
+}
+
+DEVLANG_API void win_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rx,
+                                int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    /* rendered as a plain rect on macOS in this first pass */
+    (void)rx;
+    win_fill_rect(x, y, w, h, fill >= 0 ? fill : 0);
+    if (stroke >= 0) {
+        win_rect_outline(x, y, w, h, stroke);
+    }
+}
+
+DEVLANG_API void win_line(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                          int32_t rgb, int32_t strokeWidth) {
+    elit_backbuffer(g_width, g_height);
+    if (!g_bmpCtx) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        CGContextSetRGBStrokeColor(g_bmpCtx, r, g, b, 1.0);
+        CGContextSetLineWidth(g_bmpCtx, strokeWidth > 0 ? strokeWidth : 1);
+        CGContextBeginPath(g_bmpCtx);
+        CGContextMoveToPoint(g_bmpCtx, x1, g_height - y1);
+        CGContextAddLineToPoint(g_bmpCtx, x2, g_height - y2);
+        CGContextDrawPath(g_bmpCtx, 2 /* stroke */);
+    }
+}
+
+/* ---- focused text-edit buffer (C-owned) ---- */
+
+DEVLANG_API void win_edit_begin(const char *text) {
+    if (!text) text = "";
+    strncpy(g_edit, text, ELIT_EDIT_CAPACITY - 1); /* NUL-guarded below */
+    g_edit[ELIT_EDIT_CAPACITY - 1] = 0;
+    g_editLen = (int)strlen(g_edit);
+    g_editActive = 1;
+}
+
+DEVLANG_API void win_edit_end(void) {
+    g_editActive = 0;
+}
+
+DEVLANG_API const char *win_edit_text(void) {
+    return g_edit;
+}
+
+DEVLANG_API int32_t win_edit_enter(void) {
+    return g_frameEnter ? 1 : 0;
+}
+
+/* Frame counter for tests */
+static int32_t g_frameNumber = 0;
+DEVLANG_API void win_frame_number(int32_t value) { g_frameNumber = value; }
+
+/* ---- WKWebView hybrid shell ---- */
+
+DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, const char *url) {
+    elit_ensure_classes();
+    if (g_wvWindow) {
+        if (title && title[0]) msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title));
+        return 1;
+    }
+
+    g_wvConfig = msg0((id)objc_getClass("WKWebViewConfiguration"), sel("new"));
+    {
+        id ucc = msg0(g_wvConfig, sel("userContentController"));
+        id handler = msg1((id)g_wvHandlerClass, sel("new"));
+        msgv_cg(ucc, sel("addScriptMessageHandler:name:"), handler, (id)nsstring("elit"));
+        g_wvUcm = ucc;
+    }
+
+    g_wvView = msgrect_id((id)objc_getClass("WKWebView"),
+        sel("initWithFrame:configuration:"), cg_make(0, 0, w, h), (id)g_wvConfig);
+
+    g_wvWindow = msg_rect((id)objc_getClass("NSWindow"),
+        sel("initWithContentRect:styleMask:backing:defer:"),
+        cg_make(0, 0, w, h), ELIT_APP_STYLE, ELIT_BACKING, 0);
+    msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title ? title : ""));
+    {
+        id content = msg0(g_wvWindow, sel("contentView"));
+        msgv_1o(content, sel("addSubview:"), g_wvView);
+        /* resize with the window */
+        msgv1(g_wvView, sel("setAutoresizingMask:"), (id)(long)18UL);
+    }
+    {
+        void (*makeKeyAndOrderFront)(id, SEL) = (void (*)(id, SEL))objc_msgSend;
+        makeKeyAndOrderFront(g_wvWindow, sel("makeKeyAndOrderFront:"));
+    }
+    g_wvReady = 1;
+    if (url && url[0]) {
+        id nsurlCls = (id)objc_getClass("NSURL");
+        id nsurl = msg1(nsurlCls, sel("URLWithString:"), (id)nsstring(url));
+        id reqCls = (id)objc_getClass("NSURLRequest");
+        id req = msg1(reqCls, sel("requestWithURL:"), nsurl);
+        msgv1(g_wvView, sel("loadRequest:"), req);
+    }
+    return 1;
+}
+
+DEVLANG_API int32_t webview_ready(void) { return g_wvReady ? 1 : 0; }
+DEVLANG_API int32_t webview_should_close(void) { return g_wvShouldClose ? 1 : 0; }
+DEVLANG_API int32_t webview_width(void) { return g_width; }
+DEVLANG_API int32_t webview_height(void) { return g_height; }
+
+DEVLANG_API void webview_pump(void) {
+    win_pump();
+}
+
+DEVLANG_API void webview_navigate(const char *url) {
+    if (g_wvView && url && url[0]) {
+        id nsurlCls = (id)objc_getClass("NSURL");
+        id nsurl = msg1(nsurlCls, sel("URLWithString:"), (id)nsstring(url));
+        id reqCls = (id)objc_getClass("NSURLRequest");
+        id req = msg1(reqCls, sel("requestWithURL:"), nsurl);
+        msgv1(g_wvView, sel("loadRequest:"), req);
+    }
+}
+
+DEVLANG_API void webview_load_html(const char *html) {
+    if (g_wvView && html) {
+        msg_2o(g_wvView, sel("loadHTMLString:baseURL:"), (id)nsstring(html), NULL);
+    }
+}
+
+/* The passed script is Windows-specific; on macOS the WebKitGTK-style
+   compat user script exposing window.ipc replaces it. */
+DEVLANG_API void webview_init_script(const char *script) {
+    (void)script;
+    if (g_wvUcm && !g_wvPendingInit) {
+        id uScriptCls = (id)objc_getClass("WKUserScript");
+        id scriptObj = msg_2o(uScriptCls,
+            sel("initWithSource:injectionTime:forMainFrameOnly:"),
+            (id)nsstring(g_wvCompatScript), NULL);
+        msgv_1o(g_wvUcm, sel("addUserScript:"), scriptObj);
+        g_wvPendingInit = 1;
+    }
+}
+
+DEVLANG_API void webview_resize(int32_t w, int32_t h) {
+    if (g_wvWindow) {
+        id content = msg0(g_wvWindow, sel("contentView"));
+        id frameNSValue = msg0(content, sel("frame"));
+        (void)frameNSValue;
+        msgv_ii(g_wvWindow, sel("setContentSize:"), w, h);
+    }
+}
+
+DEVLANG_API void webview_set_title(const char *title) {
+    if (g_wvWindow && title) {
+        msgv1(g_wvWindow, sel("setTitle:"), (id)nsstring(title));
+    }
+}
+
+DEVLANG_API void webview_eval(const char *js) {
+    if (g_wvView && js) {
+        /* evaluateJavaScript:completionHandler: */
+        void (*msg2)(id, SEL, id, id) = (void (*)(id, SEL, id, id))objc_msgSend;
+        msg2(g_wvView, sel("evaluateJavaScript:completionHandler:"), (id)nsstring(js), NULL);
+    }
+}
+
+DEVLANG_API void webview_post(const char *json) {
+    if (g_wvView && json) {
+        char script[4200];
+        snprintf(script, sizeof(script),
+                 "window.dispatchEvent(new MessageEvent('elit-host-message', { data: %s }))",
+                 json);
+        webview_eval(script);
+    }
+}
+
+DEVLANG_API const char *webview_pop_message(void) {
+    static char out[4096];
+    out[0] = 0;
+    if (g_wvMsgCount > 0) {
+        strncpy(out, g_wvMessages[g_wvMsgHead], 4095); /* NUL-guarded below */
+        out[4095] = 0;
+        g_wvMsgHead = (g_wvMsgHead + 1) % 64;
+        g_wvMsgCount -= 1;
+    }
+    return out;
+}
+
+DEVLANG_API void webview_destroy(void) {
+    g_wvShouldClose = 1;
+    if (g_wvWindow) {
+        msgv1(g_wvWindow, sel("close"), NULL);
+        g_wvWindow = NULL;
+        g_wvView = NULL;
+    }
+}
+
+DEVLANG_API void webview_set_loader(const char *path) {
+    (void)path; /* WKWebView comes from system frameworks — no loader */
+}
+
+
+/* Unsupported platform: no exports are defined, so the runtime reports
+   the first missing FFI symbol as a clear error. */
+
+
+#elif defined(__linux__)
+
+#include <stdio.h>
+
+/* ---- GTK3 + cairo + Pango + WebKitGTK backend ----
+ *
+ * All GTK/WebKit/Pango/cairo entry points are declared locally (matching
+ * the stable C ABIs) because devc's native-build passes no external include
+ * paths. Link libraries are requested with
+ *   #pragma comment(lib, "gtk-3")
+ * which DevLang's native preparation turns into -l flags.
+ */
+
+#pragma comment(lib, "gtk-3")
+#pragma comment(lib, "pangocairo-1.0")
+#pragma comment(lib, "webkit2gtk-4.1")
+
+/* opaque handles */
+typedef struct _GtkWidget GtkWidget;
+typedef struct _GtkWindow GtkWindow;
+typedef struct _GtkContainer GtkContainer;
+typedef struct _cairo cairo_t;
+typedef struct _cairo_surface cairo_surface_t;
+typedef struct _PangoLayout PangoLayout;
+typedef struct _PangoFontDescription PangoFontDescription;
+typedef struct _WebKitWebView WebKitWebView;
+typedef struct _WebKitUserContentManager WebKitUserContentManager;
+typedef struct _WebKitJavascriptResult WebKitJavascriptResult;
+typedef struct _WebKitUserScript WebKitUserScript;
+typedef struct _JSCValue JSCValue;
+/* GDK3 event layouts (field order from gdkevents.h) */
+typedef struct _GdkEventKey {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    unsigned int state;
+    unsigned int keyval;
+    int length;
+    char *string;
+    unsigned short hardware_keycode;
+    unsigned char group;
+    unsigned int is_modifier;
+} GdkEventKey;
+typedef struct _GdkEventMotion {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    double x;
+    double y;
+    double *axes;
+    unsigned int state;
+    short is_hint;
+    void *device;
+    double x_root;
+    double y_root;
+} GdkEventMotion;
+typedef struct _GdkEventButton {
+    int type;
+    void *window;
+    signed char send_event;
+    unsigned int time;
+    double x;
+    double y;
+    double *axes;
+    unsigned int state;
+    unsigned int button;
+    void *device;
+    double x_root;
+    double y_root;
+} GdkEventButton;
+
+typedef void *GObject;
+typedef void *GdkWindow;
+typedef void *GClosure;
+
+/* GtkAllocation = GdkRectangle { int x, y, width, height } */
+typedef struct { int x, y, width, height; } GtkAllocation;
+
+/* GDK keyvals (subset) */
+#define GDK_KEY_Escape 0xff1b
+#define GDK_KEY_Return 0xff0d
+#define GDK_KEY_KP_Enter 0xff8d
+#define GDK_KEY_BackSpace 0xff08
+#define GDK_KEY_Delete 0xffff
+#define GDK_KEY_Tab 0xff09
+#define GDK_KEY_space 0x20
+#define GDK_KEY_Shift_L 0xffe1
+#define GDK_KEY_Shift_R 0xffe2
+#define GDK_KEY_Control_L 0xffe5
+#define GDK_KEY_Control_R 0xffe6
+#define GDK_KEY_Alt_L 0xffe9
+#define GDK_KEY_Left 0xff51
+#define GDK_KEY_Up 0xff52
+#define GDK_KEY_Right 0xff53
+#define GDK_KEY_Down 0xff54
+/* arrows: GDK_Left=0xff51 Up=0xff52 Right=0xff53 Down=0xff54 */
+
+/* cairo */
+cairo_t *cairo_create(cairo_surface_t *target);
+void cairo_destroy(cairo_t *cr);
+cairo_surface_t *cairo_image_surface_create(int format, int width, int height);
+void cairo_surface_destroy(cairo_surface_t *surface);
+void cairo_set_source_rgb(cairo_t *cr, double red, double green, double blue);
+void cairo_set_source_surface(cairo_t *cr, cairo_surface_t *surface, double x, double y);
+void cairo_paint(cairo_t *cr);
+void cairo_rectangle(cairo_t *cr, double x, double y, double width, double height);
+void cairo_fill(cairo_t *cr);
+void cairo_stroke(cairo_t *cr);
+void cairo_set_line_width(cairo_t *cr, double width);
+void cairo_move_to(cairo_t *cr, double x, double y);
+void cairo_line_to(cairo_t *cr, double x, double y);
+void cairo_arc(cairo_t *cr, double xc, double yc, double radius, double angle1, double angle2);
+void cairo_select_font_face(cairo_t *cr, const char *family, int slant, int weight);
+void cairo_show_text(cairo_t *cr, const char *utf8);
+void cairo_set_font_size(cairo_t *cr, double size);
+int cairo_status(cairo_t *cr);
+
+/* GLib/GObject */
+unsigned long g_signal_connect_data(void *instance, const char *detailed_signal,
+                                    void *c_handler, void *data, void *destroy_data, int connect_flags);
+char *g_strdup(const char *str);
+void g_free(void *mem);
+void g_object_unref(void *object);
+unsigned int gdk_keyval_to_unicode(unsigned int keyval);
+
+/* GTK */
+void gtk_init_check(int *argc, char ***argv);
+GtkWidget *gtk_window_new(int type);
+void gtk_window_set_title(GtkWindow *window, const char *title);
+void gtk_window_set_default_size(GtkWindow *window, int width, int height);
+void gtk_window_set_resizable(GtkWindow *window, int resizable);
+GtkWidget *gtk_drawing_area_new(void);
+void gtk_container_add(GtkContainer *container, GtkWidget *widget);
+void gtk_widget_show_all(GtkWidget *widget);
+void gtk_widget_queue_draw(GtkWidget *widget);
+void gtk_widget_add_events(GtkWidget *widget, int events);
+void gtk_widget_set_can_focus(GtkWidget *widget, int can_focus);
+void gtk_widget_grab_focus(GtkWidget *widget);
+void gtk_widget_destroy(GtkWidget *widget);
+void gtk_main_iteration_do(int blocking);
+int gtk_events_pending(void);
+void gtk_widget_get_allocation(GtkWidget *widget, GtkAllocation *allocation);
+GdkWindow *gtk_widget_get_window(GtkWidget *widget);
+void gdk_window_set_cursor(GdkWindow *window, void *cursor);
+void *gdk_cursor_new_from_name(GdkWindow *parent_window, const char *name);
+
+/* Pango via pangocairo */
+PangoLayout *pango_cairo_create_layout(cairo_t *cr);
+void pango_cairo_show_layout(cairo_t *cr, PangoLayout *layout);
+void pango_layout_set_text(PangoLayout *layout, const char *text, int length);
+void pango_layout_set_font_description(PangoLayout *layout, const PangoFontDescription *desc);
+void pango_layout_get_pixel_size(PangoLayout *layout, int *width, int *height);
+PangoFontDescription *pango_font_description_from_string(const char *str);
+void pango_font_description_free(PangoFontDescription *desc);
+
+/* WebKitGTK 4.1 */
+WebKitWebView *webkit_web_view_new(void);
+WebKitWebView *webkit_web_view_new_with_user_content_manager(void *manager);
+void *webkit_user_content_manager_new(void);
+int webkit_user_content_manager_register_script_message_handler(void *manager, const char *name);
+WebKitUserScript *webkit_user_script_new(const char *source);
+void webkit_user_script_unref(WebKitUserScript *script);
+void webkit_user_content_manager_add_script(void *manager, WebKitUserScript *script);
+void webkit_web_view_load_html(WebKitWebView *view, const char *content, const char *base_uri);
+void webkit_web_view_load_uri(WebKitWebView *view, const char *uri);
+void webkit_web_view_evaluate_javascript(WebKitWebView *view, const char *script, int length,
+                                         const char *world_name, const char *source_uri,
+                                         void *cancellable, void *callback, void *user_data);
+JSCValue *webkit_javascript_result_get_js_value(WebKitJavascriptResult *result);
+char *jsc_value_to_string(JSCValue *value);
+void webkit_javascript_result_unref(WebKitJavascriptResult *result);
+
+/* GDK event masks */
+#define GDK_POINTER_MOTION_MASK (1 << 2)
+#define GDK_BUTTON_MOTION_MASK (1 << 4)
+#define GDK_BUTTON_PRESS_MASK (1 << 8)
+#define GDK_BUTTON_RELEASE_MASK (1 << 9)
+#define GDK_KEY_PRESS_MASK (1 << 10)
+#define GDK_KEY_RELEASE_MASK (1 << 11)
+#define GDK_STRUCTURE_MASK (1 << 14)
+
+/* ---- state ---- */
+static GtkWidget *g_hwnd = NULL;        /* renderer window */
+static GtkWidget *g_drawArea = NULL;
+static cairo_surface_t *g_surface = NULL; /* backbuffer (image surface) */
+static cairo_t *g_cr = NULL;
+static int g_surfaceW = 0;
+static int g_surfaceH = 0;
+static int g_width = 0;
+static int g_height = 0;
+static int g_mouseX = 0;
+static int g_mouseY = 0;
+static int g_mouseDown = 0;
+static int g_shouldClose = 0;
+static int g_frameEnter = 0;
+static PangoFontDescription *g_fonts[16];
+static int32_t g_fontSizes[16];
+static int g_fontCount = 0;
+static PangoFontDescription *g_activeFont = NULL;
+static int32_t g_activeFontSize = 0;
+
+static char g_edit[ELIT_EDIT_CAPACITY];
+static int g_editLen = 0;
+static int g_editActive = 0;
+static int g_editCursorText = 0;
+
+/* webview state */
+static GtkWidget *g_wvWindow = NULL;
+static GtkWidget *g_wvView = NULL;
+static void *g_wvUcm = NULL;
+static int g_wvReady = 0;
+static int g_wvShouldClose = 0;
+static int g_wvPendingInit = 0;   /* compat script pending injection */
+static char g_wvMessages[64][4096];
+static int g_wvMsgHead = 0;
+static int g_wvMsgCount = 0;
+static char g_wvCompatScript[] =
+    "window.ipc = { postMessage: function(s){ window.webkit.messageHandlers.elit.postMessage(String(s)); } };";
+
+static void shell_store_message(const char *utf8) {
+    if (g_wvMsgCount < 64) {
+        int slot = (g_wvMsgHead + g_wvMsgCount) % 64;
+        strncpy(g_wvMessages[slot], utf8, 4095); /* NUL-guarded below */
+        g_wvMessages[slot][4095] = 0;
+        g_wvMsgCount += 1;
+    }
+}
+
+static int linux_keyval_to_vk(unsigned int keyval) {
+    switch (keyval) {
+        case GDK_KEY_Escape: return 27;
+        case GDK_KEY_Return: case GDK_KEY_KP_Enter: return 13;
+        case GDK_KEY_BackSpace: return 8;
+        case GDK_KEY_Delete: return 46;
+        case GDK_KEY_Tab: return 9;
+        case GDK_KEY_space: return 32;
+        case GDK_KEY_Shift_L: case GDK_KEY_Shift_R: return 16;
+        case GDK_KEY_Control_L: case GDK_KEY_Control_R: return 17;
+        case GDK_KEY_Alt_L: return 18;
+        case GDK_KEY_Left: return 37;
+        case GDK_KEY_Up: return 38;
+        case GDK_KEY_Right: return 39;
+        case GDK_KEY_Down: return 40;
+        default: {
+            unsigned int uni = gdk_keyval_to_unicode(keyval);
+            if (uni >= 'a' && uni <= 'z') return uni - 'a' + 'A';
+            if (uni >= 0x20 && uni < 0x7f) return (int)uni;
+            return 0;
+        }
+    }
+}
+
+static int g_keysDown[256];
+
+static void cb_window_destroy(void *widget, void *data) {
+    (void)widget; (void)data;
+    g_shouldClose = 1;
+}
+
+static int cb_draw(void *widget, void *cr, void *data) {
+    (void)widget; (void)data;
+    if (g_surface) {
+        cairo_set_source_surface((cairo_t *)cr, g_surface, 0, 0);
+        cairo_paint((cairo_t *)cr);
+    }
+    return 1; /* TRUE: handled */
+}
+
+static void cb_configure(void *widget, void *event, void *data) {
+    (void)event; (void)data;
+    GtkAllocation alloc;
+    gtk_widget_get_allocation((GtkWidget *)widget, &alloc);
+    if (alloc.width > 0 && alloc.height > 0) {
+        g_width = alloc.width;
+        g_height = alloc.height;
+    }
+}
+
+static int cb_motion(void *widget, GdkEventMotion *event, void *data) {
+    (void)widget; (void)data;
+    g_mouseX = (int)event->x;
+    g_mouseY = (int)event->y;
+    return 0;
+}
+
+static int cb_button(void *widget, GdkEventButton *event, void *data) {
+    (void)widget; (void)data;
+    g_mouseX = (int)event->x;
+    g_mouseY = (int)event->y;
+    /* type: 4 = button-press, 5 = double press, 7 = button-release */
+    g_mouseDown = ((int)event->type == 4 || (int)event->type == 5) ? 1 : ((int)event->type == 7 ? 0 : g_mouseDown);
+    return 0;
+}
+
+static int cb_key(void *widget, GdkEventKey *event, void *data) {
+    (void)widget; (void)data;
+    /* type: 8 = key-press, 9 = key-release */
+    int pressed = ((int)event->type == 8);
+    int vk = linux_keyval_to_vk((unsigned int)event->keyval);
+    if (vk > 0 && vk < 256) {
+        g_keysDown[vk] = pressed;
+        if (vk == 13) g_frameEnter = pressed && g_editActive;
+    }
+    if (pressed && g_editActive) {
+        if ((int)event->keyval == GDK_KEY_BackSpace || (int)event->keyval == GDK_KEY_Delete) {
+            while (g_editLen > 0 && (g_edit[g_editLen - 1] & 0xC0) == 0x80) g_editLen -= 1;
+            if (g_editLen > 0) g_editLen -= 1;
+            g_edit[g_editLen] = 0;
+        } else if (event->string && event->string[0] >= 0x20) {
+            int i = 0;
+            while (event->string[i] && g_editLen + 1 < ELIT_EDIT_CAPACITY) {
+                g_edit[g_editLen++] = event->string[i++];
+            }
+            g_edit[g_editLen] = 0;
+        }
+    }
+    return 0;
+}
+
+static PangoFontDescription *font_for_size(int32_t size) {
+    int i;
+    for (i = 0; i < g_fontCount; i++) {
+        if (g_fontSizes[i] == size) return g_fonts[i];
+    }
+    if (g_fontCount >= 16) return g_fonts[0];
+    {
+        char name[64];
+        PangoFontDescription *desc;
+        snprintf(name, sizeof(name), "Sans %d", size > 0 ? size : 16);
+        desc = pango_font_description_from_string(name);
+        g_fonts[g_fontCount] = desc;
+        g_fontSizes[g_fontCount] = size;
+        g_fontCount += 1;
+        return desc;
+    }
+}
+
+static void select_font(int32_t size, cairo_t *cr) {
+    PangoFontDescription *desc = font_for_size(size);
+    (void)cr;
+    if (desc && desc != g_activeFont) {
+        g_activeFont = desc;
+        g_activeFontSize = size;
+    }
+}
+
+DEVLANG_API int32_t win_create(const char *title, int32_t w, int32_t h) {
+    int argc = 0;
+    char **argv = NULL;
+    if (g_hwnd) return 1;
+    gtk_init_check(&argc, &argv);
+
+    g_hwnd = (GtkWidget *)gtk_window_new(0); /* GTK_WINDOW_TOPLEVEL */
+    gtk_window_set_title((GtkWindow *)g_hwnd, title ? title : "");
+    gtk_window_set_default_size((GtkWindow *)g_hwnd, w, h);
+    gtk_window_set_resizable((GtkWindow *)g_hwnd, 1);
+
+    g_drawArea = gtk_drawing_area_new();
+    gtk_container_add((GtkContainer *)g_hwnd, g_drawArea);
+    gtk_widget_add_events(g_drawArea,
+        GDK_POINTER_MOTION_MASK | GDK_BUTTON_PRESS_MASK | GDK_BUTTON_RELEASE_MASK |
+        GDK_KEY_PRESS_MASK | GDK_KEY_RELEASE_MASK | GDK_STRUCTURE_MASK);
+    gtk_widget_set_can_focus(g_drawArea, 1);
+
+    g_signal_connect_data(g_hwnd, "destroy", (void *)cb_window_destroy, NULL, NULL, 0);
+    g_signal_connect_data(g_drawArea, "draw", (void *)cb_draw, NULL, NULL, 0);
+    g_signal_connect_data(g_drawArea, "configure-event", (void *)cb_configure, NULL, NULL, 0);
+    g_signal_connect_data(g_drawArea, "motion-notify-event", (void *)cb_motion, NULL, NULL, 0);
+    g_signal_connect_data(g_drawArea, "button-press-event", (void *)cb_button, NULL, NULL, 0);
+    g_signal_connect_data(g_drawArea, "button-release-event", (void *)cb_button, NULL, NULL, 0);
+    g_signal_connect_data(g_hwnd, "key-press-event", (void *)cb_key, NULL, NULL, 0);
+    g_signal_connect_data(g_hwnd, "key-release-event", (void *)cb_key, NULL, NULL, 0);
+
+    g_width = w;
+    g_height = h;
+    gtk_widget_show_all(g_hwnd);
+    gtk_widget_grab_focus(g_drawArea);
+    return 1;
+}
+
+DEVLANG_API void win_destroy(void) {
+    if (g_hwnd) {
+        gtk_widget_destroy(g_hwnd);
+        g_hwnd = NULL;
+    }
+    g_shouldClose = 1;
+    if (g_surface) {
+        cairo_surface_destroy(g_surface);
+        g_surface = NULL;
+    }
+    if (g_cr) {
+        cairo_destroy(g_cr);
+        g_cr = NULL;
+    }
+}
+
+DEVLANG_API int32_t win_should_close(void) { return g_shouldClose ? 1 : 0; }
+DEVLANG_API int32_t win_width(void) { return g_width; }
+DEVLANG_API int32_t win_height(void) { return g_height; }
+DEVLANG_API int32_t win_mouse_x(void) { return g_mouseX; }
+DEVLANG_API int32_t win_mouse_y(void) { return g_mouseY; }
+DEVLANG_API int32_t win_mouse_down(void) { return g_mouseDown ? 1 : 0; }
+DEVLANG_API int32_t win_key_pressed(int32_t vk) {
+    if (vk > 0 && vk < 256) return g_keysDown[vk] ? 1 : 0;
+    return 0;
+}
+
+DEVLANG_API void win_pump(void) {
+    g_frameEnter = 0;
+    while (gtk_events_pending()) {
+        gtk_main_iteration_do(0);
+    }
+}
+
+DEVLANG_API int32_t win_frame_enter(void) { return g_frameEnter ? 1 : 0; }
+
+DEVLANG_API void win_begin_frame(void) {
+    if (g_surface && g_cr && g_width == g_surfaceW && g_height == g_surfaceH) {
+        /* keep surface when dimensions unchanged */
+    } else {
+        if (g_cr) { cairo_destroy(g_cr); g_cr = NULL; }
+        if (g_surface) { cairo_surface_destroy(g_surface); g_surface = NULL; }
+        if (g_width > 0 && g_height > 0) {
+            g_surface = cairo_image_surface_create(0 /* ARGB32 */, g_width, g_height);
+            g_surfaceW = g_width;
+            g_surfaceH = g_height;
+            g_cr = cairo_create(g_surface);
+        }
+    }
+    if (g_cr) {
+        cairo_set_source_rgb(g_cr, 16 / 255.0, 20 / 255.0, 28 / 255.0);
+        cairo_paint(g_cr);
+    }
+}
+
+DEVLANG_API void win_end_frame(void) {
+    if (g_drawArea) {
+        gtk_widget_queue_draw(g_drawArea);
+        /* flush synchronously so frame timing stays deterministic */
+        while (gtk_events_pending()) {
+            gtk_main_iteration_do(0);
+        }
+    }
+}
+
+static void devlang_to_rgb(int32_t rgb, double *r, double *g, double *b) {
+    *r = ((rgb >> 16) & 0xFF) / 255.0;
+    *g = ((rgb >> 8) & 0xFF) / 255.0;
+    *b = (rgb & 0xFF) / 255.0;
+}
+
+DEVLANG_API void win_fill_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rgb) {
+    if (!g_cr) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        cairo_set_source_rgb(g_cr, r, g, b);
+        cairo_rectangle(g_cr, x, y, w, h);
+        cairo_fill(g_cr);
+    }
+}
+
+DEVLANG_API void win_rect_outline(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rgb) {
+    if (!g_cr) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        cairo_set_source_rgb(g_cr, r, g, b);
+        cairo_rectangle(g_cr, x + 0.5, y + 0.5, w - 1, h - 1);
+        cairo_set_line_width(g_cr, 1);
+        cairo_stroke(g_cr);
+    }
+}
+
+DEVLANG_API void win_text_sized(int32_t x, int32_t y, const char *text, int32_t rgb, int32_t size) {
+    if (!g_cr) return;
+    {
+        double r, g, b;
+        PangoLayout *layout;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        cairo_set_source_rgb(g_cr, r, g, b);
+        select_font(size, g_cr);
+        layout = pango_cairo_create_layout(g_cr);
+        pango_layout_set_text(layout, text ? text : "", -1);
+        pango_layout_set_font_description(layout, g_activeFont);
+        cairo_move_to(g_cr, x, y);
+        pango_cairo_show_layout(g_cr, layout);
+        {
+            int tw = 0, th = 0;
+            pango_layout_get_pixel_size(layout, &tw, &th);
+            (void)tw;
+            (void)th;
+        }
+        g_object_unref(layout);
+    }
+}
+
+DEVLANG_API int32_t win_text_width(const char *text, int32_t size) {
+    int width = 0, height = 0;
+    PangoLayout *layout;
+    PangoFontDescription *desc;
+    if (!g_cr) {
+        /* no backbuffer yet — measure on a throwaway context is skipped */
+        return (int)(strlen(text ? text : "") * size * 0.55);
+    }
+    desc = font_for_size(size);
+    layout = pango_cairo_create_layout(g_cr);
+    pango_layout_set_text(layout, text ? text : "", -1);
+    pango_layout_set_font_description(layout, desc);
+    pango_layout_get_pixel_size(layout, &width, &height);
+    {
+        extern void g_object_unref(void *object);
+        g_object_unref(layout);
+    }
+    return width;
+}
+
+DEVLANG_API void win_set_cursor(int32_t kind) {
+    GdkWindow *gdkwin = g_hwnd ? gtk_widget_get_window(g_hwnd) : NULL;
+    if (gdkwin) {
+        void *cursor = gdk_cursor_new_from_name(gdkwin, kind == 1 ? "text" : "default");
+        (void)cursor; /* cursor is owned by the window once set */
+        gdk_window_set_cursor(gdkwin, cursor);
+        g_editCursorText = kind == 1;
+    }
+}
+
+DEVLANG_API void win_set_title(const char *title) {
+    if (g_hwnd) {
+        gtk_window_set_title((GtkWindow *)g_hwnd, title ? title : "");
+    }
+}
+
+DEVLANG_API void win_ellipse(int32_t x, int32_t y, int32_t w, int32_t h,
+                             int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    if (!g_cr) return;
+    {
+        double cx = x + w / 2.0;
+        double cy = y + h / 2.0;
+        double rx = w / 2.0;
+        double ry = h / 2.0;
+        cairo_save(g_cr);
+        cairo_translate(g_cr, cx, cy);
+        cairo_scale(g_cr, 1.0, (rx > 0 && ry > 0) ? ry / rx : 1.0);
+        cairo_arc(g_cr, 0, 0, rx > 0 ? rx : 1, 0, 6.283185307179586);
+        cairo_restore(g_cr);
+        if (fill >= 0) {
+            double r, g, b;
+            devlang_to_rgb(fill, &r, &g, &b);
+            cairo_set_source_rgb(g_cr, r, g, b);
+            cairo_fill_preserve(g_cr);
+        }
+        if (stroke >= 0) {
+            double r, g, b;
+            devlang_to_rgb(stroke, &r, &g, &b);
+            cairo_set_source_rgb(g_cr, r, g, b);
+            cairo_set_line_width(g_cr, strokeWidth > 0 ? strokeWidth : 1);
+            cairo_stroke(g_cr);
+        }
+    }
+}
+
+DEVLANG_API void win_round_rect(int32_t x, int32_t y, int32_t w, int32_t h, int32_t rx,
+                                int32_t fill, int32_t stroke, int32_t strokeWidth) {
+    if (!g_cr) return;
+    {
+        double r0 = rx > 0 ? rx : 0;
+        double r = r0 > w / 2.0 ? w / 2.0 : r0;
+        if (r > h / 2.0) r = h / 2.0;
+        cairo_move_to(g_cr, x + r, y);
+        cairo_line_to(g_cr, x + w - r, y);
+        cairo_arc(g_cr, x + w - r, y + r, r, -1.5707963267948966, 0);
+        cairo_line_to(g_cr, x + w, y + h - r);
+        cairo_arc(g_cr, x + w - r, y + h - r, r, 0, 1.5707963267948966);
+        cairo_line_to(g_cr, x + r, y + h);
+        cairo_arc(g_cr, x + r, y + h - r, r, 1.5707963267948966, 3.141592653589793);
+        cairo_line_to(g_cr, x, y + r);
+        cairo_arc(g_cr, x + r, y + r, r, 3.141592653589793, 4.71238898038469);
+        cairo_close_path(g_cr);
+        if (fill >= 0) {
+            double r, g, b;
+            devlang_to_rgb(fill, &r, &g, &b);
+            cairo_set_source_rgb(g_cr, r, g, b);
+            cairo_fill_preserve(g_cr);
+        }
+        if (stroke >= 0) {
+            double r, g, b;
+            devlang_to_rgb(stroke, &r, &g, &b);
+            cairo_set_source_rgb(g_cr, r, g, b);
+            cairo_set_line_width(g_cr, strokeWidth > 0 ? strokeWidth : 1);
+            cairo_stroke(g_cr);
+        }
+    }
+}
+
+DEVLANG_API void win_line(int32_t x1, int32_t y1, int32_t x2, int32_t y2,
+                          int32_t rgb, int32_t strokeWidth) {
+    if (!g_cr) return;
+    {
+        double r, g, b;
+        devlang_to_rgb(rgb, &r, &g, &b);
+        cairo_set_source_rgb(g_cr, r, g, b);
+        cairo_set_line_width(g_cr, strokeWidth > 0 ? strokeWidth : 1);
+        cairo_move_to(g_cr, x1, y1);
+        cairo_line_to(g_cr, x2, y2);
+        cairo_stroke(g_cr);
+    }
+}
+
+/* ---- focused text-edit buffer (C-owned) ---- */
+
+DEVLANG_API void win_edit_begin(const char *text) {
+    if (!text) text = "";
+    strncpy(g_edit, text, ELIT_EDIT_CAPACITY - 1); /* NUL-guarded below */
+    g_edit[ELIT_EDIT_CAPACITY - 1] = 0;
+    g_editLen = (int)strlen(g_edit);
+    g_editActive = 1;
+    win_set_cursor(1);
+}
+
+DEVLANG_API void win_edit_end(void) {
+    g_editActive = 0;
+    win_set_cursor(0);
+}
+
+DEVLANG_API const char *win_edit_text(void) {
+    return g_edit;
+}
+
+DEVLANG_API int32_t win_edit_enter(void) {
+    return g_frameEnter ? 1 : 0;
+}
+
+/* Frame counter for tests */
+static int32_t g_frameNumber = 0;
+DEVLANG_API void win_frame_number(int32_t value) { g_frameNumber = value; }
+
+/* ---- WebView2/WebKitGTK hybrid shell ---- */
+
+static int cb_script_message(void *manager, WebKitJavascriptResult *result, void *data) {
+    (void)manager; (void)data;
+    if (result) {
+        JSCValue *value = webkit_javascript_result_get_js_value(result);
+        if (value) {
+            char *text = jsc_value_to_string(value);
+            if (text) {
+                shell_store_message(text);
+                g_free(text);
+            }
+        }
+        webkit_javascript_result_unref(result);
+    }
+    return 1;
+}
+
+DEVLANG_API int32_t webview_create(const char *title, int32_t w, int32_t h, const char *url) {
+    if (g_wvWindow) {
+        if (title && title[0]) gtk_window_set_title((GtkWindow *)g_wvWindow, title);
+        return 1;
+    }
+    g_wvUcm = webkit_user_content_manager_new();
+    webkit_user_content_manager_register_script_message_handler(g_wvUcm, "elit");
+    g_signal_connect_data(g_wvUcm, "script-message-received::elit",
+                          (void *)cb_script_message, NULL, NULL, 0);
+    g_wvView = (GtkWidget *)webkit_web_view_new_with_user_content_manager(g_wvUcm);
+    g_wvWindow = (GtkWidget *)gtk_window_new(0);
+    gtk_window_set_title((GtkWindow *)g_wvWindow, title ? title : "");
+    gtk_window_set_default_size((GtkWindow *)g_wvWindow, w, h);
+    gtk_container_add((GtkContainer *)g_wvWindow, g_wvView);
+    gtk_widget_show_all(g_wvWindow);
+    g_wvReady = 1;
+    if (url && url[0]) {
+        webkit_web_view_load_uri((WebKitWebView *)g_wvView, url);
+    }
+    return 1;
+}
+
+DEVLANG_API int32_t webview_ready(void) { return g_wvReady ? 1 : 0; }
+DEVLANG_API int32_t webview_should_close(void) { return g_wvShouldClose ? 1 : 0; }
+DEVLANG_API int32_t webview_width(void) { return g_width; }
+DEVLANG_API int32_t webview_height(void) { return g_height; }
+
+DEVLANG_API void webview_pump(void) {
+    while (gtk_events_pending()) {
+        gtk_main_iteration_do(0);
+    }
+}
+
+DEVLANG_API void webview_navigate(const char *url) {
+    if (g_wvView && url && url[0]) {
+        webkit_web_view_load_uri((WebKitWebView *)g_wvView, url);
+    }
+}
+
+DEVLANG_API void webview_load_html(const char *html) {
+    if (g_wvView && html) {
+        webkit_web_view_load_html((WebKitWebView *)g_wvView, html, NULL);
+    }
+}
+
+/* The passed script is Windows-specific (chrome.webview); on Linux the
+   WebKitGTK user script exposing window.ipc replaces it. */
+DEVLANG_API void webview_init_script(const char *script) {
+    (void)script;
+    if (g_wvUcm && !g_wvPendingInit) {
+        WebKitUserScript *userScript = webkit_user_script_new(g_wvCompatScript);
+        webkit_user_content_manager_add_script(g_wvUcm, userScript);
+        /* WebKitUserScript is referenced by the manager once added */
+        g_wvPendingInit = 1;
+    }
+}
+
+DEVLANG_API void webview_resize(int32_t w, int32_t h) {
+    if (g_wvWindow) {
+        gtk_window_set_default_size((GtkWindow *)g_wvWindow, w, h);
+    }
+}
+
+DEVLANG_API void webview_set_title(const char *title) {
+    if (g_wvWindow && title) {
+        gtk_window_set_title((GtkWindow *)g_wvWindow, title);
+    }
+}
+
+DEVLANG_API void webview_eval(const char *js) {
+    if (g_wvView && js) {
+        webkit_web_view_evaluate_javascript((WebKitWebView *)g_wvView, js, -1,
+                                            NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+DEVLANG_API void webview_post(const char *json) {
+    /* host → page messaging is delivered through evaluateJavaScript on Linux */
+    if (g_wvView && json) {
+        char script[4200];
+        snprintf(script, sizeof(script),
+                 "window.dispatchEvent(new MessageEvent('elit-host-message', { data: %s }))",
+                 json);
+        webkit_web_view_evaluate_javascript((WebKitWebView *)g_wvView, script, -1,
+                                            NULL, NULL, NULL, NULL, NULL);
+    }
+}
+
+DEVLANG_API const char *webview_pop_message(void) {
+    static char out[4096];
+    out[0] = 0;
+    if (g_wvMsgCount > 0) {
+        strncpy(out, g_wvMessages[g_wvMsgHead], 4095); /* NUL-guarded below */
+        out[4095] = 0;
+        g_wvMsgHead = (g_wvMsgHead + 1) % 64;
+        g_wvMsgCount -= 1;
+    }
+    return out;
+}
+
+DEVLANG_API void webview_destroy(void) {
+    g_wvShouldClose = 1;
+    if (g_wvWindow) {
+        gtk_widget_destroy(g_wvWindow);
+        g_wvWindow = NULL;
+        g_wvView = NULL;
+    }
+}
+
+DEVLANG_API void webview_set_loader(const char *path) {
+    (void)path; /* WebKitGTK is a system library — no loader to locate */
+}
+
+
+/* Unsupported platform: no exports are defined, so the runtime reports
+   the first missing FFI symbol as a clear error. */
+
+
+#else
+/* Unsupported platform: no exports — the runtime reports the first missing FFI symbol. */
+#endif /* platform selection */

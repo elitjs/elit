@@ -1,9 +1,9 @@
-// elit-desktop shell (DevLang) — WebView2 host for externally-run JS runtimes.
+// elit-desktop shell (DevLang) - WebView2 host for externally-run JS runtimes.
 //
 // Replaces the Rust hybrid shell. The user JS runs in an external runtime
 // (bun/node/deno) spawned via std/child_process; the wag-shim.js bridge talks
 // to this shell through command/IPC files, and the webview renders either the
-// loopback HTTP server the child starts (createWindowServer → proxy_port) or
+// loopback HTTP server the child starts (createWindowServer -> proxy_port) or
 // HTML handed over via createWindow({ html }).
 //
 //   d desktop/devlang/shell.dev -- --runtime bun app.js
@@ -19,20 +19,20 @@ use "std/random"
 use "std/child_process"
 use "std/process"
 
-extern fn webview_create(title: str, w: i32, h: i32, url: str): i32
-extern fn webview_ready(): i32
-extern fn webview_should_close(): i32
-extern fn webview_pump(): void
-extern fn webview_navigate(url: str): void
-extern fn webview_resize(w: i32, h: i32): void
-extern fn webview_eval(code: str): void
-extern fn webview_post(json: str): void
-extern fn webview_pop_message(): str
-extern fn webview_set_title(title: str): void
-extern fn webview_load_html(html: str): void
-extern fn webview_init_script(script: str): void
-extern fn webview_destroy(): void
-extern fn win_key_pressed(vk: i32): i32
+extern fn webview_create(title: str, w: i32, h: i32, url: str) i32
+extern fn webview_ready() i32
+extern fn webview_should_close() i32
+extern fn webview_pump() void
+extern fn webview_navigate(url: str) void
+extern fn webview_resize(w: i32, h: i32) void
+extern fn webview_eval(code: str) void
+extern fn webview_post(json: str) void
+extern fn webview_pop_message() str
+extern fn webview_set_title(title: str) void
+extern fn webview_load_html(html: str) void
+extern fn webview_init_script(script: str) void
+extern fn webview_destroy() void
+extern fn win_key_pressed(vk: i32) i32
 
 struct App {
     commandsFile str
@@ -45,7 +45,7 @@ struct Applied { app App; quit bool }
 
 // ---------- missing-key-safe JSON helpers ----------
 
-fn member_str(obj: json.Value, key: str, fallback: str): str {
+fn member_str(obj json.Value, key str, fallback str) str {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "string" {
@@ -55,7 +55,7 @@ fn member_str(obj: json.Value, key: str, fallback: str): str {
     return fallback
 }
 
-fn member_num(obj: json.Value, key: str, fallback: f64): f64 {
+fn member_num(obj json.Value, key str, fallback f64) f64 {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "number" {
@@ -65,7 +65,7 @@ fn member_num(obj: json.Value, key: str, fallback: f64): f64 {
     return fallback
 }
 
-fn member_bool(obj: json.Value, key: str, fallback: bool): bool {
+fn member_bool(obj json.Value, key str, fallback bool) bool {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "bool" {
@@ -75,7 +75,7 @@ fn member_bool(obj: json.Value, key: str, fallback: bool): bool {
     return fallback
 }
 
-fn member_obj(obj: json.Value, key: str): json.Value {
+fn member_obj(obj json.Value, key str) json.Value {
     if json.has(obj, key) {
         let value = json.get(obj, key)
         if json.kind(value) == "object" {
@@ -85,26 +85,26 @@ fn member_obj(obj: json.Value, key: str): json.Value {
     return json.object()
 }
 
-fn member_json_or_null(obj: json.Value, key: str): json.Value {
+fn member_json_or_null(obj json.Value, key str) json.Value {
     if json.has(obj, key) {
         return json.get(obj, key)
     }
     return json.null_value()
 }
 
-fn choose_str(cond: bool, a: str, b: str): str {
+fn choose_str(cond bool, a str, b str) str {
     if cond {
         return a
     }
     return b
 }
 
-/** Resolve a path relative to the directory of this entry file. */
-fn entry_dir(): str {
+// Resolve a path relative to the directory of this entry file.
+fn entry_dir() str {
     let entry = process.argv()[1]
     let size = strings.len(entry) as i64
-    let slash: i64 = 0
-    let i: i64 = size
+    let slash i64 = 0
+    let i i64 = size
     while i > 0 {
         let byte = entry[(i - 1) as i32]
         if byte == 47 || byte == 92 {
@@ -120,9 +120,9 @@ fn entry_dir(): str {
     return dir
 }
 
-fn abs_path(path: str): str {
+fn abs_path(path str) str {
     if strings.len(path) > 1 && path[1] as i64 == 58 {
-        /* drive-letter path (second byte is ':') */
+        // drive-letter path (second byte is a colon)
         return path
     }
     if strings.startsWith(path, "/") {
@@ -131,17 +131,17 @@ fn abs_path(path: str): str {
     return entry_dir() + "/" + path
 }
 
-// ---------- window command dispatch (child __WAG__ → shell) ----------
+// ---------- window command dispatch (child __WAG__ -> shell) ----------
 
 
-fn apply_command(app: App, line: str): Applied {
+fn apply_command(app App, line str) Applied {
     unsafe {
     let message = json.parse(line)
     let cmd = member_str(message, "cmd", "")
     let opts = member_obj(message, "opts")
 
     if cmd == "createWindow" {
-        /* Expose the webview IPC bridge before the page posts desktop:ready. */
+        // Expose the webview IPC bridge before the page posts desktop:ready. 
         webview_init_script("window.ipc = window.chrome && window.chrome.webview ? window.chrome.webview : undefined; if (window.ipc) { window.ipc.postMessage(JSON.stringify({shellInit: true})); }")
         let title = member_str(opts, "title", app.baseTitle)
         let width = member_num(opts, "width", 900.0)
@@ -151,7 +151,7 @@ fn apply_command(app: App, line: str): Applied {
         webview_resize(width as i32, height as i32)
         let port = member_num(opts, "proxy_port", -1.0)
         if port >= 0 {
-            webview_navigate("http://127.0.0.1:${port as i64}/")
+            webview_navigate("http://127.0.0.1:" + (port as i64 as str) + "/")
         } else if json.has(opts, "url") {
             webview_navigate(member_str(opts, "url", ""))
         } else if json.has(opts, "html") {
@@ -172,15 +172,15 @@ fn apply_command(app: App, line: str): Applied {
     if cmd == "quit" {
         return Applied(app, true)
     }
-    /* minimize/maximize/unmaximize/drag/setPosition/setSize/setAlwaysOnTop
-       apply to the OS chrome window, which the WebView2 shell always shows
-       with standard decorations — accepted and ignored. */
+    // minimize/maximize/unmaximize/drag/setPosition/setSize/setAlwaysOnTop
+// apply to the OS chrome window, which the WebView2 shell always shows
+       // with standard decorations - accepted and ignored
     return Applied(app, false)
     }
 }
 
-/** Drain new commands from the commands file (functional app update). */
-fn drain_commands(app: App): Applied {
+// Drain new commands from the commands file (functional app update).
+fn drain_commands(app App) Applied {
     if app.commandsFile == "" || !fs.existsSync(app.commandsFile) {
         return Applied(app, false)
     }
@@ -198,7 +198,7 @@ fn drain_commands(app: App): Applied {
     let quit = false
     let lines = split_lines(chunk)
     let lineCount = json.len(lines) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < lineCount {
         let line = strings.trim(json.string(json.at(lines, i)))
         if line != "" {
@@ -215,12 +215,12 @@ fn drain_commands(app: App): Applied {
     return Applied(next, quit)
 }
 
-/** Split text into lines (JSON array of strings). */
-fn split_lines(text: str): json.Value {
+// Split text into lines (JSON array of strings).
+fn split_lines(text str) json.Value {
     let lines = json.array()
-    let start: i64 = 0
+    let start i64 = 0
     let size = strings.len(text) as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < size {
         if text[i as i32] == 10 {
             lines = json.push(lines, strings.substring(text, start, i))
@@ -234,8 +234,8 @@ fn split_lines(text: str): json.Value {
     return lines
 }
 
-/** Drain webview messages → ipc file (backend onMessage). */
-fn forward_webview_messages(app: App): App {
+// Drain webview messages -> ipc file (backend onMessage).
+fn forward_webview_messages(app App) App {
     unsafe {
     let message = webview_pop_message()
     while message != "" {
@@ -250,13 +250,13 @@ fn forward_webview_messages(app: App): App {
 
 // ---------- main ----------
 
-fn main(): i32 {
+fn main() i32 {
     unsafe {
     let args = cli.args()
     let runtime = "quickjs"
     let script = ""
     let count = args.len() as i64
-    let i: i64 = 0
+    let i i64 = 0
     while i < count {
         let arg = args[i as i32]
         if arg == "--runtime" || arg == "-r" {
@@ -274,19 +274,19 @@ fn main(): i32 {
         return 1
     }
     if !fs.existsSync(script) {
-        print("Error: '" + script + "' not found.")
+        print("Error: " + script + " not found.")
         return 1
     }
 
-    /* quickjs (the Rust-embedded engine) has no DevLang equivalent; external
-       runtimes fall through by name. */
+    // quickjs (the Rust-embedded engine) has no DevLang equivalent; external
+       // runtimes fall through by name.
     let mapped = choose_str(runtime == "quickjs", "node", runtime)
 
-    let stamp = math.floor(random.float() * 899999.0) + 100000.0
+    let stamp = math.floor(random.float() * 899999.0) + 100000
     let commandsFile = "elit-wag-commands-${stamp}.jsonl"
     let ipcFile = "elit-wag-ipc-${stamp}.jsonl"
 
-    /* Stage the shim beside the entry so the child gets a real path. */
+    // Stage the shim beside the entry so the child gets a real path. 
     let shimTarget = abs_path("wag-shim-devlang.cjs")
     let shimSource = abs_path("wag-shim.js")
     if !fs.existsSync(shimSource) {
@@ -295,11 +295,11 @@ fn main(): i32 {
     }
     fs.writeFileSync(shimTarget, fs.readFileSync(shimSource, "utf8"))
 
-    let spawnArgs: Vec<str> = ["--require", shimTarget, script, commandsFile, ipcFile].toVec()
+    let spawnArgs Vec<str> = ["--require", shimTarget, script, commandsFile, ipcFile].toVec()
 
     let child = child_process.spawn(mapped, spawnArgs, child_process.options())
     if child.pid() == 0 {
-        print("Error: failed to spawn '" + mapped + "'. Is it installed?")
+        print("Error: failed to spawn " + mapped + ". Is it installed?")
         return 1
     }
 
