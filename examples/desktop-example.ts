@@ -5,7 +5,17 @@
  * then closes itself so it can be used as a smoke test.
  */
 
-import { createWindow, onMessage, windowQuit, windowSetTitle } from '@elitjs/desktop';
+import {
+    createWindow,
+    onMessage,
+    windowDrag,
+    windowMaximize,
+    windowMinimize,
+    windowQuit,
+    windowSetAlwaysOnTop,
+    windowSetTitle,
+    windowUnmaximize,
+} from '@elitjs/desktop';
 
 let appDir = '.';
 try { if (typeof __dirname !== 'undefined') appDir = __dirname; } catch { }
@@ -21,8 +31,9 @@ try {
         appDir = process.execPath.replace(/[/\\][^/\\]+$/, '');
 } catch { }
 
-// เลือก mode: 'html' | 'url' | 'counter' | 'icon' | 'transparent' | 'elit | 'custom' | 'ipc'
-const EXAMPLE = String('url');
+// เลือก mode: 'html' | 'url' | 'counter' | 'icon' | 'transparent' | 'elit' | 'custom' | 'ipc'
+// เปลี่ยนได้ทาง env: ELIT_DESKTOP_EXAMPLE=custom elit desktop run examples/desktop-example.ts
+const EXAMPLE = String((typeof process !== 'undefined' && process.env?.ELIT_DESKTOP_EXAMPLE) || 'url');
 
 
 // ---------------------------------------------------------------------------
@@ -290,8 +301,10 @@ if (EXAMPLE === 'elit') {
 
 if (EXAMPLE === 'custom') {
     onMessage(msg => {
-        const parsed = JSON.parse(msg);
+        let parsed: { cmd?: string } | null = null;
+        try { parsed = JSON.parse(msg); } catch { parsed = null; }
         const cmd = parsed && typeof parsed.cmd === 'string' ? parsed.cmd : '';
+        if (cmd === 'drag') windowDrag();
         if (cmd === 'minimize') windowMinimize();
         if (cmd === 'maximize') windowMaximize();
         if (cmd === 'unmaximize') windowUnmaximize();
