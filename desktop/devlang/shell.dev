@@ -398,7 +398,9 @@ fn main() i32 {
 
     let spawnArgs Vec<str> = ["--require", shimTarget, script, commandsFile, ipcFile].toVec()
 
-    let child = child_process.spawn(mapped, spawnArgs, child_process.options())
+    let childOptions = child_process.options()
+    childOptions.timeoutMs = 0
+    let child = child_process.spawn(mapped, spawnArgs, childOptions)
     if child.pid() == 0 {
         print("Error: failed to spawn " + mapped + ". Is it installed?")
         return 1
